@@ -23,15 +23,26 @@ export default function RestaurantList({
 }) {
   const theme = getCategoryTheme(activeCategory);
   const [selectedSubCategory, setSelectedSubCategory] = useState("전체");
+  const [visibleCount, setVisibleCount] = useState(24);
 
   useEffect(() => {
     setSelectedSubCategory("전체");
+    setVisibleCount(24);
   }, [activeCategory]);
+
+  useEffect(() => {
+    setVisibleCount(24);
+  }, [selectedItem, selectedSubCategory, restaurants.length]);
 
   const filteredRestaurants = useMemo(() => {
     if (selectedSubCategory === "전체") return restaurants;
     return restaurants.filter((r) => r.category === selectedSubCategory);
   }, [restaurants, selectedSubCategory]);
+
+  const visibleRestaurants = useMemo(
+    () => filteredRestaurants.slice(0, visibleCount),
+    [filteredRestaurants, visibleCount]
+  );
 
   const titleText = selectedItem
     ? `오늘 들어온 '${selectedItem}' 취급 ${theme.placeNoun}`
@@ -92,11 +103,11 @@ export default function RestaurantList({
       ) : filteredRestaurants.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
           선택한 조건({selectedItem || "전체"} / {selectedSubCategory})에 맞는
-          반경 3km 내 등록된 {theme.emptyPlaceMessage}이 없습니다.
+          반경 10km 내 등록된 {theme.emptyPlaceMessage}이 없습니다.
         </div>
       ) : (
         <div className="space-y-2.5">
-          {filteredRestaurants.map((rest) => {
+          {visibleRestaurants.map((rest) => {
             const isFocused = focusedRestaurantId === rest.id;
             const kakaoDirUrl = `https://map.kakao.com/link/to/${encodeURIComponent(
               rest.name
@@ -196,6 +207,15 @@ export default function RestaurantList({
               </article>
             );
           })}
+          {filteredRestaurants.length > visibleCount && (
+            <button
+              type="button"
+              onClick={() => setVisibleCount((prev) => prev + 24)}
+              className={`w-full rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-700 shadow-sm transition ${theme.tw.outlineHover}`}
+            >
+              추천 {theme.placeNoun} 더 보기 ({visibleCount} / {filteredRestaurants.length}곳 표시 중)
+            </button>
+          )}
         </div>
       )}
     </section>

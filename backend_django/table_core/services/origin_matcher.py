@@ -244,7 +244,10 @@ def recommend_local_places(
             if p.surge_ratio >= 150.0
         ]
 
-    places_qs = LocalPlace.objects.filter(market_id=market_id)
+    places_qs = LocalPlace.objects.filter(
+        market_id=market_id,
+        distance_from_market_km__lte=10.0,
+    )
     if clean_cat:
         places_qs = places_qs.filter(category_type=clean_cat)
 

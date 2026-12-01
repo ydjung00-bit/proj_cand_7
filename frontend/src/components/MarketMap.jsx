@@ -207,7 +207,7 @@ function MapFlyController({ market, recenterTick, nationwideTick }) {
 
   useEffect(() => {
     if (!market) return;
-    map.flyTo([market.lat, market.lon], 15, {
+    map.flyTo([market.lat, market.lon], 13, {
       animate: true,
       duration: 0.85,
     });
@@ -386,7 +386,7 @@ export default function MarketMap({
     <div className="relative h-full w-full overflow-hidden bg-slate-200">
       <MapContainer
         center={[market.lat, market.lon]}
-        zoom={15}
+        zoom={13}
         className="h-full w-full"
         zoomControl={true}
       >
@@ -403,10 +403,10 @@ export default function MarketMap({
           nationwideTick={nationwideTick}
         />
 
-        {/* 3km Smart Recommendation Radius */}
+        {/* 10km Smart Recommendation Radius */}
         <Circle
           center={[market.lat, market.lon]}
-          radius={3000}
+          radius={10000}
           pathOptions={{
             color: theme.hex.primary,
             weight: 1.8,
@@ -532,7 +532,7 @@ export default function MarketMap({
       {/* Bottom-left Legend Overlay */}
       <div className="pointer-events-none absolute bottom-5 left-4 z-[400] hidden rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2.5 text-[11px] shadow-lg backdrop-blur sm:block">
         <p className="mb-1.5 font-extrabold text-slate-800">
-          {theme.emoji} 지도 범례 (반경 3km 큐레이션)
+          {theme.emoji} 지도 범례 (반경 10km 큐레이션)
         </p>
         <div className="space-y-1 text-slate-600">
           <div className="flex items-center gap-2">

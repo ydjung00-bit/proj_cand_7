@@ -1,6 +1,6 @@
 # 식탁의 바다와 대지 (AgriSea Table)
 
-전국 수산물 위판장 및 농산물·종합 도매시장 22곳의 **45일 일일 경매 출하량 빅데이터**를 분석하여 3대 품목군(`수산물 / 채소·나물 / 과일·디저트`)의 진짜 제철 산지를 역추적하고, **딥러닝 시계열 예측(scikit-learn `MLPRegressor` 7일 예측)**과 **LLM 맞춤형 페어링 레시피·마케팅 카피(OpenAI API + Mock LLM Fallback)**를 결합해 **산지 직송 농어가(D2C)** 및 **인근 로컬푸드 식당/카페(반경 3km)**를 연결하는 차세대 상생 AI 풀스택 플랫폼입니다.
+전국 수산물 위판장 및 농산물·종합 도매시장 22곳의 **45일 일일 경매 출하량 빅데이터**를 분석하여 3대 품목군(`수산물 / 채소·나물 / 과일·디저트`)의 진짜 제철 산지를 역추적하고, **딥러닝 시계열 예측(scikit-learn `MLPRegressor` 7일 예측)**과 **LLM 맞춤형 페어링 레시피·마케팅 카피(OpenAI API + Mock LLM Fallback)**를 결합해 **산지 직송 농어가(D2C)** 및 **인근 로컬푸드 식당/카페(반경 10km)**를 연결하는 차세대 상생 AI 풀스택 플랫폼입니다.
 
 ---
 
@@ -26,7 +26,7 @@
   - 전국 경매 산지 비중 1위(예: 딸기=충남 논산 68.5%) 역추적 및 유통 마진 절감 비교, 농가 소득/탄소 감축 ESG 지표, 직배송 주문 모달 제공
 - **LLM 맞춤형 제철 레시피 & 점주 카피 (`LlmRecipeCard.jsx`)**:
   - `홈쿠킹` / `캠핑·야외` / `점주 카피` 모드 실시간 전환, 3단계 조리법, 보관 팁, 원클릭 마케팅 문구 복사 지원
-- **인터랙티브 3km 맛집/카페 지도 (`MarketMap.jsx`, Leaflet MarkerCluster)**:
+- **인터랙티브 10km 맛집/카페 지도 (`MarketMap.jsx`, Leaflet MarkerCluster)**:
   - 카테고리별 테마(Cyan / Emerald / Rose) 및 마커 클러스터링, 카카오맵 길찾기, 간편 예약 모달
 
 ---
@@ -60,7 +60,7 @@ npm run dev
 - `GET /api/markets?category={SEAFOOD|VEGETABLE|FRUIT|ALL}`: 카테고리별 도매시장 목록 및 당일 1위 급등 품목 반환
 - `GET /api/seasonal/dashboard?market_id={id}&category={cat}&item_name={optional}`: 제철 브리핑, 급상승 랭킹, `MLPRegressor` 7일 예측 시계열(`forecast_7d`) 및 구매 최적기 코멘트 반환 (`/api/seasonal/today` 호환 별칭 지원)
 - `GET /api/d2c/origin-match?item_name={item}&category={cat}&market_id={id}`: 전국 도매시장 1위 산지 역추적 및 D2C 직송 농가 매칭 (`/api/direct-farms` 호환 별칭 지원)
-- `GET /api/places/recommend?market_id={id}&category={cat}&item_name={item}`: 시장 반경 3km 내 추천 식당/카페 목록
+- `GET /api/places/recommend?market_id={id}&category={cat}&item_name={item}`: 시장 반경 10km 내 추천 식당/카페 목록
 - `POST /api/llm/recipe`: 품목·산지·스타일(`home|camping|biz`) 기반 LLM 페어링 레시피 & 마케팅 카피 실시간 생성
 - `POST /api/batch/run-detection`: 딥러닝 7일 예측 배치 즉시 재실행
 - `GET /api/health`: Django · ML 엔진 상태 및 DB 적재 현황 조회

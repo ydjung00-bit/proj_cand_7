@@ -804,7 +804,12 @@ class Command(BaseCommand):
         target_ids = {m["id"] for m in MARKETS_DATA}
         missing_ids = target_ids - existing_ids
 
-        if not force and not missing_ids and AuctionRecord.objects.exists():
+        if (
+            not force
+            and not missing_ids
+            and AuctionRecord.objects.exists()
+            and LocalPlace.objects.count() >= 9000
+        ):
             if not SeasonalPrediction.objects.exists():
                 summary = run_forecast_pipeline(target_date=today_dt)
                 self.stdout.write(self.style.SUCCESS(summary["message"]))
@@ -901,6 +906,143 @@ class Command(BaseCommand):
                         )
                     )
                 LocalPlace.objects.bulk_create(places_to_create, batch_size=200)
+
+                # Expand curated LocalPlace pool to ~10,000 records within 10km radius
+                # covering every (market, category, item) in ITEM_PROFILES.
+                place_rng = random.Random(20261201)
+                cat_place_types = {
+                    SEAFOOD: ["활어회/해산물", "초장집", "해산물 포차"],
+                    VEGETABLE: [
+                        "로컬 쌈밥집",
+                        "나물/보리밥 정식",
+                        "비건 샐러드 식당",
+                        "한식 뷔페",
+                    ],
+                    FRUIT: [
+                        "과일 디저트 카페",
+                        "생과일 빙수/주스 전문점",
+                        "베이커리 핫플",
+                    ],
+                }
+                name_prefixes = [
+                    "바다향",
+                    "산지직송",
+                    "청정",
+                    "황금",
+                    "싱싱",
+                    "미식",
+                    "정성",
+                    "가득",
+                    "새벽경매",
+                    "로컬",
+                    "제철",
+                    "달빛",
+                    "해풍",
+                    "자연담은",
+                    "명가",
+                    "별미",
+                ]
+                seafood_suffixes = ["횟집", "수산포차", "어부밥상", "초장집", "해물탕"]
+                veg_suffixes = ["쌈밥", "보리밥", "채소정식", "가든", "한상"]
+                fruit_suffixes = ["디저트카페", "과일공방", "생과일하우스", "베이커리", "브런치"]
+                district_names = [
+                    "중앙로",
+                    "시장남길",
+                    "해안대로",
+                    "역전로",
+                    "문화의거리",
+                    "신도시길",
+                    "강변로",
+                    "공원앞길",
+                    "먹자골목",
+                    "수변로",
+                ]
+                tel_prefix_by_region = {
+                    "서울": "02",
+                    "부산": "051",
+                    "대구": "053",
+                    "인천": "032",
+                    "광주": "062",
+                    "대전": "042",
+                    "경남": "055",
+                    "경북": "054",
+                    "전남": "061",
+                    "전북": "063",
+                    "충남": "041",
+                    "강원": "033",
+                    "제주": "064",
+                }
+                market_short_map = {m["id"]: m["short_name"] for m in MARKETS_DATA}
+                expanded_places: list[LocalPlace] = []
+
+                for (
+                    m_id,
+                    cat,
+                    item_name,
+                    _base_vol,
+                    _base_price,
+                    _today_vm,
+                    _today_pm,
+                    _mode,
+                ) in ITEM_PROFILES:
+                    if m_id not in seed_market_ids:
+                        continue
+                    mlat, mlon = market_coord[m_id]
+                    m_reg = market_region[m_id]
+                    m_short = market_short_map[m_id].split("(")[0]
+                    tel_area = tel_prefix_by_region.get(m_reg, "051")
+                    p_types = cat_place_types[cat]
+                    suffixes = (
+                        seafood_suffixes
+                        if cat == SEAFOOD
+                        else veg_suffixes
+                        if cat == VEGETABLE
+                        else fruit_suffixes
+                    )
+                    cos_lat = max(0.5, math.cos(math.radians(mlat)))
+
+                    for idx in range(50):
+                        p_type = p_types[idx % len(p_types)]
+                        pref = name_prefixes[(idx + m_id) % len(name_prefixes)]
+                        suff = suffixes[(idx * 3 + m_id) % len(suffixes)]
+                        dist_km = round(0.45 + (idx / 49.0) * 9.35 + place_rng.uniform(-0.15, 0.15), 2)
+                        dist_km = max(0.35, min(9.85, dist_km))
+                        angle = (idx * 137.5 + m_id * 29.0) % 360.0
+                        rad = math.radians(angle)
+                        plat = round(mlat + (dist_km / 111.0) * math.cos(rad), 6)
+                        plon = round(mlon + (dist_km / (111.0 * cos_lat)) * math.sin(rad), 6)
+
+                        if cat == SEAFOOD:
+                            sig_menu = f"산지직송 {item_name} 특선 한상 · 제철 해산물 모둠"
+                        elif cat == VEGETABLE:
+                            sig_menu = f"새벽경매 {item_name} 쌈밥 정식 · 제철 나물 비빔"
+                        else:
+                            sig_menu = f"당일입고 생{item_name} 파르페 · 수제 과일 디저트"
+
+                        d_street = district_names[(idx + m_id) % len(district_names)]
+                        addr = f"{m_reg} {m_short}권역 {d_street} {10 + idx * 3} (시장 반경 {dist_km:.1f}km)"
+                        phone = f"{tel_area}-{300 + ((m_id * 17 + idx) % 690)}-{1000 + ((idx * 137 + m_id * 53) % 8900)}"
+                        rating = round(4.2 + ((idx * 7 + m_id) % 8) * 0.1, 1)
+
+                        expanded_places.append(
+                            LocalPlace(
+                                market_id=m_id,
+                                category_type=cat,
+                                place_category=p_type,
+                                name=f"{pref} {item_name} {suff} {idx + 1}호점",
+                                target_item=item_name,
+                                signature_menu=sig_menu,
+                                lat=plat,
+                                lon=plon,
+                                address=addr,
+                                phone=phone,
+                                rating=rating,
+                                distance_from_market_km=haversine_km(mlat, mlon, plat, plon),
+                                owner=owner_user if m_id == 1 else admin_user,
+                            )
+                        )
+
+                LocalPlace.objects.bulk_create(expanded_places, batch_size=1000)
 
                 # Generate 45-day time series (days_ago 44..1 history + today split across origin shares)
                 rng = random.Random(20261111)
