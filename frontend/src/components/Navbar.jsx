@@ -1,0 +1,162 @@
+import { Anchor, ChevronDown, Leaf, MapPin, RefreshCw, ShieldCheck, Sparkles, Sprout, Waves } from "lucide-react";
+import { getCategoryTheme } from "../theme";
+
+const REGION_GROUPS = [
+  { label: "수도권 (서울 · 인천 · 경기)", regions: ["서울", "인천", "경기"] },
+  { label: "충청권 (대전 · 충남)", regions: ["대전", "충남"] },
+  { label: "영남권 (부산 · 대구 · 경남 · 경북)", regions: ["부산", "대구", "경남", "경북"] },
+  { label: "호남권 (광주 · 전남 · 전북)", regions: ["광주", "전남", "전북"] },
+  { label: "강원 · 제주", regions: ["강원", "제주"] },
+];
+
+export default function Navbar({
+  markets,
+  selectedMarketId,
+  onSelectMarket,
+  onRefreshDetection,
+  isBatchRunning,
+  lastBatchInfo,
+  activeCategory,
+}) {
+  const theme = getCategoryTheme(activeCategory);
+  const activeMarket = markets.find((m) => m.market_id === selectedMarketId);
+  const coveredRegions = new Set(REGION_GROUPS.flatMap((g) => g.regions));
+  const extraMarkets = markets.filter((m) => !coveredRegions.has(m.region));
+
+  const BrandIcon =
+    activeCategory === "VEGETABLE"
+      ? Leaf
+      : activeCategory === "FRUIT"
+      ? Sprout
+      : Waves;
+
+  return (
+    <header className={`relative z-30 border-b bg-slate-900 text-white shadow-lg transition-colors ${theme.tw.headerBorder}`}>
+      <div className="mx-auto flex flex-wrap items-center justify-between gap-3 px-4 py-3 lg:px-6">
+        {/* Brand Logo */}
+        <div className="flex items-center gap-3">
+          <div
+            className={`flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br shadow-md transition-all ${theme.tw.brandGradient}`}
+          >
+            <BrandIcon className="h-5 w-5 text-white" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-extrabold tracking-tight text-white">
+                식탁의 바다와 대지{" "}
+                <span className={`text-sm font-black sm:text-base ${theme.tw.brandAccent}`}>
+                  · AgriSea Table
+                </span>
+              </h1>
+              <span
+                className={`hidden items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold sm:inline-flex ${theme.tw.badgeBorder}`}
+              >
+                <Sparkles className="h-3 w-3" />
+                전국 {markets.length || 0}개 {theme.label} 시장 · DL 7일 예측 &amp; LLM
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">{theme.subtitle}</p>
+          </div>
+        </div>
+
+        {/* Market Selector & AI Detection Batch Trigger */}
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+          <div className="relative flex items-center">
+            <MapPin className={`pointer-events-none absolute left-3 h-4 w-4 ${theme.tw.iconText}`} />
+            <select
+              aria-label="도매시장 선택"
+              value={selectedMarketId || ""}
+              onChange={(e) => onSelectMarket(Number(e.target.value))}
+              className={`appearance-none rounded-xl border border-slate-700 bg-slate-800/95 py-2 pl-9 pr-9 text-sm font-semibold text-white shadow-inner transition focus:outline-none focus:ring-2 ${theme.tw.selectHover}`}
+            >
+              {REGION_GROUPS.map((group) => {
+                const groupMarkets = markets.filter((m) =>
+                  group.regions.includes(m.region)
+                );
+                if (groupMarkets.length === 0) return null;
+                return (
+                  <optgroup key={group.label} label={group.label}>
+                    {groupMarkets.map((m) => {
+                      const peakName = m.top_peak_item || m.top_peak_species;
+                      return (
+                        <option key={m.market_id} value={m.market_id}>
+                          {m.short_name}
+                          {peakName
+                            ? ` · 🔥${peakName} (${Math.round(m.top_surge_ratio)}%)`
+                            : ""}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                );
+              })}
+              {extraMarkets.length > 0 && (
+                <optgroup label="기타 권역">
+                  {extraMarkets.map((m) => {
+                    const peakName = m.top_peak_item || m.top_peak_species;
+                    return (
+                      <option key={m.market_id} value={m.market_id}>
+                        {m.short_name}
+                        {peakName
+                          ? ` · 🔥${peakName} (${Math.round(m.top_surge_ratio)}%)`
+                          : ""}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-slate-400" />
+          </div>
+
+          {activeMarket && (
+            <div className="hidden items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-800/60 px-3 py-2 text-xs text-slate-300 xl:flex">
+              <Anchor className={`h-3.5 w-3.5 ${theme.tw.iconText}`} />
+              <span>{activeMarket.region} 권역</span>
+            </div>
+          )}
+
+          <a
+            href="/admin/"
+            target="_blank"
+            rel="noreferrer"
+            title="Django Admin 백오피스 (admin / agrisea2026!)"
+            className="hidden items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:bg-slate-800 hover:text-white lg:inline-flex"
+          >
+            <ShieldCheck className={`h-3.5 w-3.5 ${theme.tw.iconText}`} />
+            <span>Admin</span>
+          </a>
+
+          <button
+            type="button"
+            onClick={onRefreshDetection}
+            disabled={isBatchRunning}
+            className={`inline-flex items-center gap-2 rounded-xl bg-gradient-to-r px-3.5 py-2 text-sm font-bold shadow-md transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-65 ${theme.tw.ctaBtn}`}
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${isBatchRunning ? "animate-spin" : ""}`}
+            />
+            <span>
+              {isBatchRunning ? "DL 예측 분석중..." : "오늘의 AI 탐지 새로고침"}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Optional live batch toast bar */}
+      {lastBatchInfo && (
+        <div className={`border-t px-4 py-1.5 text-xs lg:px-6 ${theme.tw.toastBar}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">
+              ✅ {lastBatchInfo.message} ({lastBatchInfo.duration_ms}ms)
+            </span>
+            <span className={`hidden sm:inline ${theme.tw.toastSub}`}>
+              기준일 {lastBatchInfo.target_date} · 실행시각{" "}
+              {lastBatchInfo.run_at?.replace("T", " ")}
+            </span>
+          </div>
+        </div>
+      )}
+    </header>
+  );
+}

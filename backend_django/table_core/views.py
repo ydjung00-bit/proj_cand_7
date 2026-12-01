@@ -1,0 +1,569 @@
+from datetime import date, datetime, timedelta
+import threading
+from typing import Optional
+
+from django.core.management import call_command
+from django.db.models import Max
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+
+from table_core.models import (
+    AuctionRecord,
+    CategoryType,
+    FarmDirect,
+    LocalPlace,
+    Market,
+    MarketType,
+    PairingRecipeLog,
+    SeasonalPrediction,
+)
+from table_core.serializers import LlmRecipeRequestSerializer
+from table_core.services.llm_curator import (
+    generate_pairing_recipe,
+    generate_seasonal_briefing,
+)
+from table_core.services.origin_matcher import (
+    get_d2c_origin_match,
+    recommend_local_places,
+    trace_top_origin,
+)
+from table_core.services.predictor import (
+    STATUS_ENTERING,
+    STATUS_PEAK,
+    WEEKDAY_KO,
+    classify_seasonal_status,
+    resolve_latest_auction_date,
+    run_forecast_pipeline,
+)
+
+_SEED_LOCK = threading.Lock()
+
+
+def ensure_agrisea_ready() -> None:
+    """Thread-safe lazy bootstrap if database was reset before server start."""
+    if Market.objects.exists() and SeasonalPrediction.objects.exists():
+        return
+    with _SEED_LOCK:
+        if not Market.objects.exists():
+            call_command("seed_agrisea")
+        elif not SeasonalPrediction.objects.exists():
+            run_forecast_pipeline()
+
+
+def _parse_int(val: Optional[str], default: Optional[int] = None) -> Optional[int]:
+    if val is None or str(val).strip() == "":
+        return default
+    try:
+        return int(str(val).strip())
+    except ValueError:
+        return default
+
+
+def _build_market_payload(
+    m: Market,
+    top_pred: Optional[SeasonalPrediction] = None,
+    total_vol: Optional[float] = None,
+) -> dict:
+    return {
+        "id": m.id,
+        "market_id": m.id,
+        "name": m.name,
+        "market_name": m.name,
+        "short_name": m.short_name,
+        "market_type": m.market_type,
+        "region": m.region,
+        "address": m.address,
+        "lat": m.lat,
+        "lon": m.lon,
+        "supported_categories": m.supported_categories,
+        "top_peak_item": top_pred.item_name if top_pred else None,
+        "top_peak_species": top_pred.item_name if top_pred else None,
+        "top_surge_ratio": top_pred.surge_ratio if top_pred else None,
+        "total_today_volume_kg": total_vol,
+    }
+
+
+def _build_7d_forecast_payload(
+    market: Market,
+    active_cat: str,
+    item_name: str,
+    resolved_date: date,
+    avg_30d_vol: float,
+    avg_30d_price: float,
+) -> dict:
+    # 1) Recent 7 actual days (strictly before resolved_date)
+    hist_start = resolved_date - timedelta(days=7)
+    hist_records = list(
+        AuctionRecord.objects.filter(
+            market_id=market.id,
+            category_type=active_cat,
+            item_name=item_name,
+            auction_date__gte=hist_start,
+            auction_date__lt=resolved_date,
+        )
+        .values("auction_date", "volume_kg", "avg_price_per_kg")
+        .order_by("auction_date")
+    )
+
+    daily_hist: dict[date, list[float]] = {}
+    for rec in hist_records:
+        d = rec["auction_date"]
+        acc = daily_hist.setdefault(d, [0.0, 0.0])
+        vol = float(rec["volume_kg"])
+        acc[0] += vol
+        acc[1] += vol * float(rec["avg_price_per_kg"])
+
+    points: list[dict] = []
+    for d in sorted(daily_hist.keys()):
+        vol_sum, price_weighted = daily_hist[d]
+        avg_p = (price_weighted / vol_sum) if vol_sum > 0 else avg_30d_price
+        day_diff = (d - resolved_date).days
+        surge = round((vol_sum / max(avg_30d_vol, 1.0)) * 100.0, 1)
+        st, pt = classify_seasonal_status(surge, avg_p, avg_30d_price)
+        wd = WEEKDAY_KO[d.weekday()]
+        points.append(
+            {
+                "day_offset": day_diff,
+                "label": f"{d.month}/{d.day}({wd})",
+                "short_label": f"D{day_diff}",
+                "date": d.isoformat(),
+                "is_forecast": False,
+                "predicted_volume_kg": round(vol_sum, 1),
+                "volume_kg": round(vol_sum, 1),
+                "predicted_price_per_kg": round(avg_p, -1),
+                "price_per_kg": round(avg_p, -1),
+                "surge_ratio": surge,
+                "seasonal_status": st,
+                "price_trend": pt,
+            }
+        )
+
+    # 2) Today (D+0) + Future DL Forecasts (D+1..D+7)
+    pred_rows = list(
+        SeasonalPrediction.objects.filter(
+            market_id=market.id,
+            category_type=active_cat,
+            item_name=item_name,
+        ).order_by("day_offset")
+    )
+
+    model_name = pred_rows[0].model_name if pred_rows else "MLPRegressor(64,32)-TimeSeries"
+    optimal_comment = pred_rows[0].optimal_buy_comment if pred_rows else ""
+
+    for pr in pred_rows:
+        wd = WEEKDAY_KO[pr.target_date.weekday()]
+        is_future = pr.day_offset > 0
+        short_lbl = "오늘" if pr.day_offset == 0 else f"D+{pr.day_offset}"
+        date_lbl = f"{pr.target_date.month}/{pr.target_date.day}({wd})"
+        points.append(
+            {
+                "day_offset": pr.day_offset,
+                "label": "오늘" if pr.day_offset == 0 else f"D+{pr.day_offset}({wd})",
+                "short_label": short_lbl,
+                "date_label": date_lbl,
+                "date": pr.target_date.isoformat(),
+                "is_forecast": is_future,
+                "predicted_volume_kg": round(pr.predicted_volume_kg, 1),
+                "volume_kg": round(pr.predicted_volume_kg, 1),
+                "predicted_price_per_kg": round(pr.predicted_price_per_kg, -1),
+                "price_per_kg": round(pr.predicted_price_per_kg, -1),
+                "surge_ratio": pr.surge_ratio,
+                "seasonal_status": pr.seasonal_status,
+                "price_trend": pr.price_trend,
+            }
+        )
+
+    origin_info = trace_top_origin(
+        item_name, category_type=active_cat, target_date=resolved_date
+    )
+
+    future_only = [p for p in points if p["day_offset"] >= 0]
+    peak_future = (
+        max(future_only, key=lambda p: p["predicted_volume_kg"])
+        if future_only
+        else None
+    )
+    min_future_price = (
+        min(p["predicted_price_per_kg"] for p in future_only)
+        if future_only
+        else avg_30d_price
+    )
+
+    return {
+        "item_name": item_name,
+        "category_type": active_cat,
+        "origin_region": origin_info["top_origin"],
+        "origin_share": origin_info["origin_share"],
+        "model_name": model_name,
+        "optimal_buy_comment": optimal_comment
+        or f"{item_name} 향후 7일 AI 출하·단가 예측이 완료되었습니다.",
+        "avg_30d_volume_kg": round(avg_30d_vol, 1),
+        "avg_30d_price_per_kg": round(avg_30d_price, -1),
+        "peak_day_label": peak_future["label"] if peak_future else "오늘",
+        "peak_surge_ratio": peak_future["surge_ratio"] if peak_future else 100.0,
+        "min_predicted_price_per_kg": round(min_future_price, -1),
+        "points": points,
+    }
+
+
+@api_view(["GET"])
+def health_check(request):
+    ensure_agrisea_ready()
+    return Response(
+        {
+            "status": "ok",
+            "service": "식탁의 바다와 대지 (AgriSea Table)",
+            "framework": "Django + Django REST Framework",
+            "dl_engine": "scikit-learn MLPRegressor(64,32) Time-Series",
+            "markets": Market.objects.count(),
+            "auction_records": AuctionRecord.objects.count(),
+            "seasonal_predictions": SeasonalPrediction.objects.count(),
+            "farm_directs": FarmDirect.objects.count(),
+            "local_places": LocalPlace.objects.count(),
+            "recipes_logged": PairingRecipeLog.objects.count(),
+        }
+    )
+
+
+@api_view(["GET"])
+def list_markets(request):
+    ensure_agrisea_ready()
+    raw_cat = request.query_params.get("category")
+    clean_cat = (
+        raw_cat.strip().upper()
+        if raw_cat and raw_cat.strip() and raw_cat.strip().upper() != "ALL"
+        else None
+    )
+
+    qs = Market.objects.all().order_by("id")
+    if clean_cat == CategoryType.SEAFOOD:
+        qs = qs.filter(market_type__in=[MarketType.SEAFOOD, MarketType.ALL])
+    elif clean_cat in (CategoryType.VEGETABLE, CategoryType.FRUIT):
+        qs = qs.filter(market_type__in=[MarketType.AGRI, MarketType.ALL])
+
+    markets = list(qs)
+
+    pred_qs = SeasonalPrediction.objects.filter(day_offset=0).order_by("-surge_ratio")
+    if clean_cat:
+        pred_qs = pred_qs.filter(category_type=clean_cat)
+
+    preds_by_market: dict[int, list[SeasonalPrediction]] = {}
+    for pred in pred_qs:
+        preds_by_market.setdefault(pred.market_id, []).append(pred)
+
+    payload = []
+    for m in markets:
+        m_preds = preds_by_market.get(m.id, [])
+        top_pred = m_preds[0] if m_preds else None
+        total_vol = (
+            round(sum(p.predicted_volume_kg for p in m_preds), 1) if m_preds else None
+        )
+        payload.append(_build_market_payload(m, top_pred=top_pred, total_vol=total_vol))
+
+    return Response(payload)
+
+
+@api_view(["GET"])
+def seasonal_dashboard(request):
+    ensure_agrisea_ready()
+    market_id = _parse_int(request.query_params.get("market_id"), default=1)
+    market = Market.objects.filter(id=market_id).first()
+    if not market:
+        return Response(
+            {"detail": f"도매시장(id={market_id})을 찾을 수 없습니다."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    raw_cat = request.query_params.get("category")
+    requested_cat = (
+        raw_cat.strip().upper()
+        if raw_cat and raw_cat.strip() and raw_cat.strip().upper() != "ALL"
+        else None
+    )
+    supported_cats = market.supported_categories
+    if requested_cat and requested_cat in supported_cats:
+        active_cat = requested_cat
+    else:
+        active_cat = (
+            CategoryType.VEGETABLE
+            if market.market_type == MarketType.AGRI
+            else CategoryType.SEAFOOD
+        )
+
+    d0_preds = list(
+        SeasonalPrediction.objects.filter(
+            market_id=market.id,
+            category_type=active_cat,
+            day_offset=0,
+        ).order_by("-surge_ratio")
+    )
+
+    if not d0_preds:
+        run_forecast_pipeline(market_ids=[market.id])
+        d0_preds = list(
+            SeasonalPrediction.objects.filter(
+                market_id=market.id,
+                category_type=active_cat,
+                day_offset=0,
+            ).order_by("-surge_ratio")
+        )
+
+    if not d0_preds:
+        return Response(
+            {"detail": "제철 탐지 및 예측 데이터가 존재하지 않습니다."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    resolved_date = d0_preds[0].target_date
+    hist_start = resolved_date - timedelta(days=30)
+
+    history_rows = list(
+        AuctionRecord.objects.filter(
+            market_id=market.id,
+            category_type=active_cat,
+            auction_date__gte=hist_start,
+            auction_date__lte=resolved_date,
+        )
+        .values("item_name", "auction_date", "volume_kg", "avg_price_per_kg")
+        .order_by("auction_date")
+    )
+
+    daily_agg: dict[tuple[str, date], list[float]] = {}
+    for row in history_rows:
+        key = (row["item_name"], row["auction_date"])
+        acc = daily_agg.setdefault(key, [0.0, 0.0])
+        v = float(row["volume_kg"])
+        acc[0] += v
+        acc[1] += v * float(row["avg_price_per_kg"])
+
+    chart_by_item: dict[str, list[dict]] = {}
+    for (it_name, auc_date), (vol_sum, price_weighted) in daily_agg.items():
+        avg_p = (price_weighted / vol_sum) if vol_sum > 0 else 0.0
+        chart_by_item.setdefault(it_name, []).append(
+            {
+                "date": auc_date.isoformat(),
+                "volume_kg": round(vol_sum, 1),
+                "avg_price_per_kg": round(avg_p, 0),
+            }
+        )
+
+    detections_out: list[dict] = []
+    for p in d0_preds:
+        price_change_pct = (
+            round(
+                ((p.predicted_price_per_kg - p.avg_30d_price_per_kg) / p.avg_30d_price_per_kg)
+                * 100.0,
+                1,
+            )
+            if p.avg_30d_price_per_kg > 0
+            else 0.0
+        )
+        detections_out.append(
+            {
+                "id": p.id,
+                "date": p.target_date.isoformat(),
+                "market_id": p.market_id,
+                "category_type": p.category_type,
+                "item_name": p.item_name,
+                "species_name": p.item_name,
+                "today_volume_kg": round(p.predicted_volume_kg, 1),
+                "avg_30d_volume_kg": round(p.avg_30d_volume_kg, 1),
+                "today_price_per_kg": round(p.predicted_price_per_kg, -1),
+                "avg_30d_price_per_kg": round(p.avg_30d_price_per_kg, -1),
+                "price_change_pct": price_change_pct,
+                "surge_ratio": p.surge_ratio,
+                "seasonal_status": p.seasonal_status,
+                "price_trend": p.price_trend,
+                "optimal_buy_comment": p.optimal_buy_comment,
+                "detected_at": p.generated_at.isoformat() if p.generated_at else "",
+                "chart_history": chart_by_item.get(p.item_name, []),
+            }
+        )
+
+    total_today_vol = round(sum(d["today_volume_kg"] for d in detections_out), 1)
+    total_avg_vol = round(sum(d["avg_30d_volume_kg"] for d in detections_out), 1)
+    overall_surge = (
+        round((total_today_vol / total_avg_vol) * 100.0, 1)
+        if total_avg_vol > 0
+        else 100.0
+    )
+    peak_count = sum(1 for d in detections_out if d["seasonal_status"] == STATUS_PEAK)
+    entering_count = sum(
+        1 for d in detections_out if d["seasonal_status"] == STATUS_ENTERING
+    )
+
+    requested_item = request.query_params.get("item_name")
+    selected_det = None
+    if requested_item and requested_item.strip():
+        clean_req = requested_item.strip()
+        selected_det = next(
+            (d for d in detections_out if d["item_name"] == clean_req), None
+        )
+    if selected_det is None:
+        selected_det = detections_out[0]
+
+    forecast_7d = _build_7d_forecast_payload(
+        market=market,
+        active_cat=active_cat,
+        item_name=selected_det["item_name"],
+        resolved_date=resolved_date,
+        avg_30d_vol=selected_det["avg_30d_volume_kg"],
+        avg_30d_price=selected_det["avg_30d_price_per_kg"],
+    )
+
+    top_det = detections_out[0]
+    top_origin_info = trace_top_origin(
+        top_det["item_name"], category_type=active_cat, target_date=resolved_date
+    )
+
+    briefing = generate_seasonal_briefing(
+        market_name=market.name,
+        category_type=active_cat,
+        detections=detections_out,
+        total_today_vol=total_today_vol,
+        total_avg_vol=total_avg_vol,
+        top_origin_region=top_origin_info["top_origin"],
+        origin_share=top_origin_info["origin_share"],
+        optimal_buy_comment=forecast_7d["optimal_buy_comment"],
+    )
+
+    market_out = _build_market_payload(
+        market, top_pred=d0_preds[0], total_vol=total_today_vol
+    )
+
+    return Response(
+        {
+            "market": market_out,
+            "category_type": active_cat,
+            "date": resolved_date.isoformat(),
+            "detected_at": detections_out[0]["detected_at"],
+            "total_today_volume_kg": total_today_vol,
+            "total_avg_30d_volume_kg": total_avg_vol,
+            "overall_surge_ratio": overall_surge,
+            "peak_count": peak_count,
+            "entering_count": entering_count,
+            "peak_species_count": peak_count,
+            "entering_species_count": entering_count,
+            "ai_briefing": briefing,
+            "llm_briefing": briefing,
+            "detections": detections_out,
+            "forecast_7d": forecast_7d,
+        }
+    )
+
+
+@api_view(["GET"])
+def d2c_origin_match(request):
+    ensure_agrisea_ready()
+    item_name = request.query_params.get("item_name", "").strip()
+    if not item_name:
+        return Response(
+            {"detail": "품목명(item_name) 쿼리 파라미터가 필요합니다."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    category = request.query_params.get("category")
+    market_id = _parse_int(request.query_params.get("market_id"))
+
+    result = get_d2c_origin_match(
+        item_name=item_name,
+        category_type=category,
+        market_id=market_id,
+    )
+    if not result:
+        return Response(
+            {"detail": f"'{item_name}' 품목에 대한 산지 역추적 또는 농가 정보가 없습니다."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return Response(result)
+
+
+@api_view(["GET"])
+def places_recommend(request):
+    ensure_agrisea_ready()
+    market_id = _parse_int(request.query_params.get("market_id"), default=1)
+    category = request.query_params.get("category")
+    item_name = request.query_params.get("item_name")
+
+    result = recommend_local_places(
+        market_id=market_id,
+        category=category,
+        item_name=item_name,
+    )
+    if not result:
+        return Response(
+            {"detail": f"도매시장(id={market_id})을 찾을 수 없습니다."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return Response(result)
+
+
+@api_view(["POST"])
+def llm_recipe_view(request):
+    ensure_agrisea_ready()
+    serializer = LlmRecipeRequestSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response(
+            {"detail": "입력값이 올바르지 않습니다.", "errors": serializer.errors},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    v = serializer.validated_data
+    item_name = v["item_name"].strip()
+    origin_region = v.get("origin_region", "").strip()
+    cat = v.get("category_type", "").strip().upper()
+    style = v.get("style", "home")
+    market_name = v.get("market_name", "").strip()
+    market_id = v.get("market_id")
+
+    if not origin_region:
+        origin_info = trace_top_origin(item_name, category_type=cat or None)
+        origin_region = origin_info.get("top_origin", "")
+
+    if not market_name and market_id:
+        mkt = Market.objects.filter(id=market_id).first()
+        if mkt:
+            market_name = mkt.name
+
+    recipe_payload = generate_pairing_recipe(
+        item_name=item_name,
+        origin_region=origin_region,
+        style=style,
+        category_type=cat,
+        market_name=market_name,
+        save_to_db=True,
+    )
+    return Response(recipe_payload, status=status.HTTP_200_OK)
+
+
+@api_view(["POST"])
+def batch_run_detection(request):
+    ensure_agrisea_ready()
+    raw_date = request.query_params.get("target_date")
+    parsed_date = None
+    if raw_date:
+        try:
+            parsed_date = date.fromisoformat(raw_date.strip())
+        except ValueError:
+            return Response(
+                {"detail": "target_date 형식은 YYYY-MM-DD 여야 합니다."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    summary = run_forecast_pipeline(target_date=parsed_date)
+    d0_qs = SeasonalPrediction.objects.filter(day_offset=0)
+    peak_cnt = d0_qs.filter(seasonal_status=STATUS_PEAK).count()
+    entering_cnt = d0_qs.filter(seasonal_status=STATUS_ENTERING).count()
+
+    return Response(
+        {
+            **summary,
+            "run_at": timezone.localtime().isoformat(timespec="seconds"),
+            "markets_processed": Market.objects.count(),
+            "items_evaluated": summary["series_processed"],
+            "peak_detected": peak_cnt,
+            "entering_detected": entering_cnt,
+        }
+    )
