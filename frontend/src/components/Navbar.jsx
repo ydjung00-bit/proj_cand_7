@@ -18,6 +18,8 @@ export default function Navbar({
   lastBatchInfo,
   activeCategory,
 }) {
+  const apiBase = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+  const adminHref = `${apiBase}/admin/`;
   const theme = getCategoryTheme(activeCategory);
   const activeMarket = markets.find((m) => m.market_id === selectedMarketId);
   const coveredRegions = new Set(REGION_GROUPS.flatMap((g) => g.regions));
@@ -117,7 +119,7 @@ export default function Navbar({
           )}
 
           <a
-            href="/admin/"
+            href={adminHref}
             target="_blank"
             rel="noreferrer"
             title="Django Admin 백오피스 (admin / agrisea2026!)"
