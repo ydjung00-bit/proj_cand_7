@@ -175,7 +175,13 @@ function buildPopupHtml(rest, theme) {
           ${escapeHtml(rest.name)}
         </div>
         <div style="margin-top:2px;font-size:11px;color:#e2e8f0;">
-          ${escapeHtml(rest.category)} · 도보 ${rest.walk_minutes}분 (${rest.distance_m}m)
+          ${escapeHtml(rest.category)} · ${
+            rest.distance_m > 2000
+              ? `차량 약 ${Math.max(4, Math.round(rest.distance_m / 450))}분 (${(
+                  rest.distance_m / 1000
+                ).toFixed(1)}km)`
+              : `도보 ${rest.walk_minutes}분 (${rest.distance_m}m)`
+          }
         </div>
       </div>
 

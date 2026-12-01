@@ -162,7 +162,9 @@ export default function RestaurantList({
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
                   <span className={`inline-flex items-center gap-1 font-bold ${theme.tw.priceDown}`}>
                     <Footprints className="h-3.5 w-3.5" />
-                    시장에서 {rest.distance_m.toLocaleString()}m (도보 {rest.walk_minutes}분)
+                    {rest.distance_m > 2000
+                      ? `시장에서 ${(rest.distance_m / 1000).toFixed(1)}km (차량 약 ${Math.max(4, Math.round(rest.distance_m / 450))}분)`
+                      : `시장에서 ${rest.distance_m.toLocaleString()}m (도보 ${rest.walk_minutes}분)`}
                   </span>
                   <span className="inline-flex items-center gap-1 truncate">
                     <MapPin className="h-3 w-3 shrink-0" />
