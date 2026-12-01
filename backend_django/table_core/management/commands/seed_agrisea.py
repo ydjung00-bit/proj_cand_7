@@ -1,5 +1,7 @@
 from datetime import date, timedelta
+import json
 import math
+from pathlib import Path
 import random
 
 from django.contrib.auth import get_user_model
@@ -867,40 +869,70 @@ class Command(BaseCommand):
 
             if seed_market_ids:
                 places_to_create = []
-                for (
-                    market_id,
-                    cat,
-                    name,
-                    place_cat,
-                    target_item,
-                    sig_menu,
-                    lat,
-                    lon,
-                    addr,
-                    phone,
-                    rating,
-                ) in PLACES_RAW:
-                    if market_id not in seed_market_ids:
-                        continue
-                    mlat, mlon = market_coord[market_id]
-                    places_to_create.append(
-                        LocalPlace(
-                            market_id=market_id,
-                            category_type=cat,
-                            place_category=place_cat,
-                            name=name,
-                            target_item=target_item,
-                            signature_menu=sig_menu,
-                            lat=lat,
-                            lon=lon,
-                            address=addr,
-                            phone=phone,
-                            rating=rating,
-                            distance_from_market_km=haversine_km(mlat, mlon, lat, lon),
-                            owner=owner_user if market_id == 1 else admin_user,
+                real_json_path = (
+                    Path(__file__).resolve().parent.parent.parent
+                    / "data"
+                    / "curated_real_places.json"
+                )
+                if real_json_path.exists():
+                    real_places = json.loads(real_json_path.read_text(encoding="utf-8"))
+                    for rp in real_places:
+                        m_id = rp["market_id"]
+                        if m_id not in seed_market_ids:
+                            continue
+                        places_to_create.append(
+                            LocalPlace(
+                                market_id=m_id,
+                                category_type=rp["category_type"],
+                                place_category=rp["place_category"],
+                                name=rp["name"],
+                                target_item=rp["target_item"],
+                                signature_menu=rp["signature_menu"],
+                                lat=rp["lat"],
+                                lon=rp["lon"],
+                                address=rp["address"],
+                                phone=rp["phone"],
+                                rating=rp["rating"],
+                                distance_from_market_km=rp["distance_from_market_km"],
+                                owner=owner_user if m_id == 1 else admin_user,
+                            )
                         )
-                    )
-                LocalPlace.objects.bulk_create(places_to_create, batch_size=200)
+                    LocalPlace.objects.bulk_create(places_to_create, batch_size=1000)
+                else:
+                    for (
+                        market_id,
+                        cat,
+                        name,
+                        place_cat,
+                        target_item,
+                        sig_menu,
+                        lat,
+                        lon,
+                        addr,
+                        phone,
+                        rating,
+                    ) in PLACES_RAW:
+                        if market_id not in seed_market_ids:
+                            continue
+                        mlat, mlon = market_coord[market_id]
+                        places_to_create.append(
+                            LocalPlace(
+                                market_id=market_id,
+                                category_type=cat,
+                                place_category=place_cat,
+                                name=name,
+                                target_item=target_item,
+                                signature_menu=sig_menu,
+                                lat=lat,
+                                lon=lon,
+                                address=addr,
+                                phone=phone,
+                                rating=rating,
+                                distance_from_market_km=haversine_km(mlat, mlon, lat, lon),
+                                owner=owner_user if market_id == 1 else admin_user,
+                            )
+                        )
+                    LocalPlace.objects.bulk_create(places_to_create, batch_size=200)
 
                 # Generate 45-day time series (days_ago 44..1 history + today split across origin shares)
                 rng = random.Random(20261111)
