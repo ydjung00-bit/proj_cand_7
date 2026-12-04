@@ -255,6 +255,91 @@ MARKETS_DATA = [
         "address": "광주광역시 북구 동문대로 234",
         "lat": 35.1825,
         "lon": 126.9293,
+        "external_code": "240001",
+        "data_source": "AT_WHOLESALE",
+    },
+    {
+        "id": 23,
+        "name": "청주농수산물도매시장",
+        "short_name": "청주도매시장(충북)",
+        "market_type": MarketType.AGRI,
+        "region": "충북",
+        "address": "충청북도 청주시 흥덕구 강서로 102",
+        "lat": 36.6258,
+        "lon": 127.4342,
+        "external_code": "330101",
+        "data_source": "AT_WHOLESALE",
+    },
+    {
+        "id": 24,
+        "name": "울산농수산물도매시장",
+        "short_name": "울산도매시장(울산·종합)",
+        "market_type": MarketType.ALL,
+        "region": "울산",
+        "address": "울산광역시 남구 삼산로 324",
+        "lat": 35.5396,
+        "lon": 129.3388,
+        "external_code": "380201",
+        "data_source": "AT_WHOLESALE",
+    },
+    {
+        "id": 25,
+        "name": "수원농수산물도매시장",
+        "short_name": "수원도매시장(경기·종합)",
+        "market_type": MarketType.ALL,
+        "region": "경기",
+        "address": "경기도 수원시 권선구 세권로 243",
+        "lat": 37.2535,
+        "lon": 127.0243,
+        "external_code": "310101",
+        "data_source": "AT_WHOLESALE",
+    },
+    {
+        "id": 26,
+        "name": "안동농산물도매시장",
+        "short_name": "안동도매시장(경북)",
+        "market_type": MarketType.AGRI,
+        "region": "경북",
+        "address": "경상북도 안동시 풍산읍 유통단지길 130",
+        "lat": 36.5826,
+        "lon": 128.5679,
+        "external_code": "370401",
+        "data_source": "AT_WHOLESALE",
+    },
+    {
+        "id": 27,
+        "name": "전주농산물도매시장",
+        "short_name": "전주도매시장(전북)",
+        "market_type": MarketType.AGRI,
+        "region": "전북",
+        "address": "전라북도 전주시 덕진구 송천중앙로 187",
+        "lat": 35.8594,
+        "lon": 127.1197,
+        "external_code": "350101",
+        "data_source": "AT_WHOLESALE",
+    },
+    {
+        "id": 28,
+        "name": "춘천농산물도매시장",
+        "short_name": "춘천도매시장(강원)",
+        "market_type": MarketType.AGRI,
+        "region": "강원",
+        "address": "강원특별자치도 춘천시 영서로 2491",
+        "lat": 37.8689,
+        "lon": 127.7176,
+        "external_code": "320101",
+        "data_source": "AT_WHOLESALE",
+    },
+    {
+        "id": 29,
+        "name": "울산 방어진수협위판장",
+        "short_name": "방어진위판장(울산)",
+        "market_type": MarketType.SEAFOOD,
+        "region": "울산",
+        "address": "울산광역시 동구 방어진순환도로 452",
+        "lat": 35.4836,
+        "lon": 129.4235,
+        "data_source": "MOF_SUHYUP",
     },
 ]
 
@@ -460,6 +545,43 @@ ITEM_PROFILES = [
     (22, FRUIT, "사과", 8600, 5000, 1.03, 0.99, "stable"),
     (22, FRUIT, "단감", 5800, 3500, 0.96, 1.02, "stable"),
     (22, FRUIT, "복숭아", 1900, 9400, 0.36, 1.38, "ending"),
+    # 신규 확장 공영도매시장 · 위판장 (23~29)
+    (23, VEGETABLE, "배추", 13200, 2250, 3.20, 0.78, "surge"),
+    (23, VEGETABLE, "대파", 6400, 3150, 2.45, 0.83, "entering"),
+    (23, VEGETABLE, "미나리", 4200, 4450, 1.12, 0.98, "stable"),
+    (23, FRUIT, "딸기", 5600, 13600, 3.45, 0.76, "surge"),
+    (23, FRUIT, "사과", 9800, 4950, 2.55, 0.82, "surge"),
+    (23, FRUIT, "감귤", 8400, 3300, 1.05, 0.99, "stable"),
+    (24, SEAFOOD, "방어", 3100, 18200, 3.40, 0.78, "surge"),
+    (24, SEAFOOD, "고등어", 5400, 5950, 2.60, 0.81, "surge"),
+    (24, SEAFOOD, "가자미", 2300, 14800, 1.75, 0.94, "entering"),
+    (24, VEGETABLE, "미나리", 4900, 4300, 3.05, 0.79, "surge"),
+    (24, VEGETABLE, "부추", 3800, 3900, 2.25, 0.85, "entering"),
+    (24, FRUIT, "배", 8900, 4150, 3.55, 0.75, "surge"),
+    (24, FRUIT, "딸기", 5200, 14100, 2.65, 0.80, "surge"),
+    (25, SEAFOOD, "꽃게", 2900, 21200, 3.15, 0.79, "surge"),
+    (25, SEAFOOD, "방어", 3400, 18900, 2.55, 0.82, "surge"),
+    (25, VEGETABLE, "배추", 16400, 2150, 3.35, 0.77, "surge"),
+    (25, VEGETABLE, "상추", 6800, 5200, 2.15, 0.87, "entering"),
+    (25, FRUIT, "딸기", 7200, 14300, 3.70, 0.75, "surge"),
+    (25, FRUIT, "사과", 11800, 5050, 2.45, 0.83, "entering"),
+    (26, VEGETABLE, "배추", 10800, 2300, 2.85, 0.81, "surge"),
+    (26, VEGETABLE, "대파", 5200, 3200, 1.95, 0.91, "entering"),
+    (26, FRUIT, "사과", 18500, 4550, 4.25, 0.71, "surge"),
+    (26, FRUIT, "샤인머스캣", 5400, 10600, 2.60, 0.82, "surge"),
+    (26, FRUIT, "딸기", 4300, 13700, 1.10, 0.98, "stable"),
+    (27, VEGETABLE, "미나리", 6100, 4150, 3.50, 0.76, "surge"),
+    (27, VEGETABLE, "상추", 5500, 4950, 2.40, 0.84, "entering"),
+    (27, FRUIT, "딸기", 7800, 13200, 3.90, 0.73, "surge"),
+    (27, FRUIT, "배", 9400, 4050, 2.55, 0.82, "surge"),
+    (28, VEGETABLE, "배추", 14200, 2180, 3.40, 0.77, "surge"),
+    (28, VEGETABLE, "감자", 11500, 2600, 2.70, 0.80, "surge"),
+    (28, FRUIT, "사과", 10400, 4850, 3.25, 0.78, "surge"),
+    (28, FRUIT, "딸기", 4800, 14200, 2.10, 0.88, "entering"),
+    (29, SEAFOOD, "방어", 3600, 17900, 3.85, 0.74, "surge"),
+    (29, SEAFOOD, "가자미", 2800, 13900, 2.95, 0.79, "surge"),
+    (29, SEAFOOD, "고등어", 5100, 5750, 1.90, 0.92, "entering"),
+    (29, SEAFOOD, "전복", 1400, 26500, 1.05, 0.99, "stable"),
 ]
 
 PLACES_RAW = [
@@ -897,6 +1019,38 @@ class Command(BaseCommand):
                                 owner=owner_user if m_id == 1 else admin_user,
                             )
                         )
+                    covered_place_markets = {p.market_id for p in places_to_create}
+                    market_meta_by_id = {m["id"]: m for m in MARKETS_DATA}
+                    for m_id in sorted(seed_market_ids - covered_place_markets):
+                        meta = market_meta_by_id[m_id]
+                        mlat, mlon = meta["lat"], meta["lon"]
+                        mreg = meta["region"]
+                        mtype = meta["market_type"]
+                        templates = []
+                        if mtype in (MarketType.SEAFOOD, MarketType.ALL):
+                            templates.append((SEAFOOD, "활어회/해산물", f"{mreg} 산지직송 횟집", "방어, 고등어", "제철 모둠회 한상", 0.008, 0.009, 4.7))
+                        if mtype in (MarketType.AGRI, MarketType.ALL):
+                            templates.append((VEGETABLE, "한식/쌈밥", f"{mreg} 로컬푸드 쌈밥", "배추, 미나리", "산지 직송 제철 쌈밥정식", -0.007, 0.008, 4.7))
+                            templates.append((FRUIT, "디저트/카페", f"{mreg} 제철과일 로스터리", "딸기, 사과", "생과일 타르트 & 시그니처 라떼", 0.006, -0.009, 4.8))
+                        for cat, pcat, pname, titem, smenu, dlat, dlon, rating in templates:
+                            plat, plon = mlat + dlat, mlon + dlon
+                            places_to_create.append(
+                                LocalPlace(
+                                    market_id=m_id,
+                                    category_type=cat,
+                                    place_category=pcat,
+                                    name=pname,
+                                    target_item=titem,
+                                    signature_menu=smenu,
+                                    lat=plat,
+                                    lon=plon,
+                                    address=meta["address"],
+                                    phone="0507-1400-2026",
+                                    rating=rating,
+                                    distance_from_market_km=haversine_km(mlat, mlon, plat, plon),
+                                    owner=admin_user,
+                                )
+                            )
                     LocalPlace.objects.bulk_create(places_to_create, batch_size=1000)
                 else:
                     for (

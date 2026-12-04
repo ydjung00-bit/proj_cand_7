@@ -3,6 +3,15 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+_env_file = BASE_DIR / ".env"
+if _env_file.exists():
+    for _line in _env_file.read_text(encoding="utf-8").splitlines():
+        _stripped = _line.strip()
+        if not _stripped or _stripped.startswith("#") or "=" not in _stripped:
+            continue
+        _k, _v = _stripped.split("=", 1)
+        os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+
 SECRET_KEY = os.environ.get(
     "DJANGO_SECRET_KEY",
     "agrisea-table-demo-secret-key-2026-change-in-production",

@@ -3,8 +3,8 @@ import { getCategoryTheme } from "../theme";
 
 const REGION_GROUPS = [
   { label: "수도권 (서울 · 인천 · 경기)", regions: ["서울", "인천", "경기"] },
-  { label: "충청권 (대전 · 충남)", regions: ["대전", "충남"] },
-  { label: "영남권 (부산 · 대구 · 경남 · 경북)", regions: ["부산", "대구", "경남", "경북"] },
+  { label: "충청권 (대전 · 충남 · 충북)", regions: ["대전", "충남", "충북"] },
+  { label: "영남권 (부산 · 대구 · 울산 · 경남 · 경북)", regions: ["부산", "대구", "울산", "경남", "경북"] },
   { label: "호남권 (광주 · 전남 · 전북)", regions: ["광주", "전남", "전북"] },
   { label: "강원 · 제주", regions: ["강원", "제주"] },
 ];

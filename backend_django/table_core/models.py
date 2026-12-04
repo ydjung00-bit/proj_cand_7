@@ -28,6 +28,12 @@ class Market(models.Model):
     address = models.CharField("주소", max_length=255)
     lat = models.FloatField("위도")
     lon = models.FloatField("경도")
+    external_code = models.CharField(
+        "외부 연동 코드", max_length=40, blank=True, default="", db_index=True
+    )
+    data_source = models.CharField(
+        "데이터 출처", max_length=30, blank=True, default="SEED", db_index=True
+    )
 
     class Meta:
         verbose_name = "도매시장 / 위판장"

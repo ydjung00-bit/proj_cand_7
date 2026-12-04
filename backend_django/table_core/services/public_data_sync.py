@@ -1,0 +1,558 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+import os
+from typing import Any, Optional
+
+import requests
+from django.db import transaction
+
+from table_core.models import AuctionRecord, CategoryType, Market, MarketType
+
+MOF_MARKET_URL = "https://apis.data.go.kr/1192000/select0020List/getselect0020List"
+MOF_SALE_URL = "https://apis.data.go.kr/1192000/select0040List/getselect0040List"
+AT_WHOLESALE_MARKETS_URL = "https://apis.data.go.kr/B552845/katCode/wholesaleMarkets"
+AT_TRADES_URL = "https://apis.data.go.kr/B552845/katSale/trades"
+
+REGION_CENTERS: dict[str, tuple[float, float]] = {
+    "서울": (37.5665, 126.9780),
+    "인천": (37.4563, 126.7052),
+    "경기": (37.4138, 127.5183),
+    "부산": (35.1796, 129.0756),
+    "대구": (35.8714, 128.6014),
+    "대전": (36.3504, 127.3845),
+    "광주": (35.1595, 126.8526),
+    "울산": (35.5384, 129.3114),
+    "강원": (37.8228, 128.1555),
+    "충남": (36.5184, 126.8000),
+    "충북": (36.6357, 127.4912),
+    "전남": (34.8161, 126.4629),
+    "전북": (35.7175, 127.1530),
+    "경남": (35.2383, 128.6922),
+    "경북": (36.5760, 128.5056),
+    "제주": (33.4996, 126.5312),
+}
+
+# Existing seeded seafood market keywords -> Market.id
+SEEDED_SUHYUP_HINTS: dict[int, tuple[str, ...]] = {
+    1: ("부산시수협", "자갈치", "공동어시장"),
+    3: ("통영수협", "통영"),
+    4: ("여수수협", "여수"),
+    6: ("인천수협", "경인", "연안부두"),
+    7: ("포항수협", "죽도", "구룡포"),
+    8: ("속초시수협", "속초"),
+    9: ("강릉시수협", "주문진"),
+    10: ("군산시수협", "비응항", "군산"),
+    11: ("목포수협", "목포"),
+    12: ("완도금일수협", "완도"),
+    13: ("제주시수협", "한림수협", "제주"),
+    14: ("보령수협", "대천서부수협", "대천"),
+    15: ("기장수협", "대변"),
+    29: ("울산수협", "방어진"),
+}
+
+# Existing seeded agricultural/all market keywords -> aT whsl_mrkt_cd
+SEEDED_AT_CODES: dict[int, str] = {
+    5: "110001",   # 서울가락
+    16: "210001",  # 부산엄궁
+    17: "210009",  # 부산반여
+    18: "220001",  # 대구북부
+    19: "110008",  # 서울강서
+    20: "311201",  # 구리
+    21: "250001",  # 대전오정
+    22: "240001",  # 광주각화
+    23: "330101",  # 청주
+    24: "380201",  # 울산
+    25: "310101",  # 수원
+    26: "370401",  # 안동
+    27: "350101",  # 전주
+    28: "320101",  # 춘천
+}
+
+FRUIT_KEYWORDS = (
+    "과실", "수실", "사과", "배", "감귤", "귤", "포도", "샤인머스캣",
+    "딸기", "복숭아", "수박", "참외", "멜론", "단감", "자두", "블루베리", "키위", "밤",
+)
+SEAFOOD_KEYWORDS = ("수산", "어류", "패류", "갑각", "연체", "해조", "건어")
+
+
+def get_data_go_kr_key() -> str:
+    key = os.environ.get("DATA_GO_KR_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError(
+            "DATA_GO_KR_API_KEY 환경변수가 설정되어 있지 않습니다. "
+            "backend_django/.env 또는 시스템 환경변수를 확인하세요."
+        )
+    return key
+
+
+def _extract_region(addr: str) -> str:
+    text = (addr or "").strip()
+    for prefix, region in (
+        ("서울", "서울"),
+        ("인천", "인천"),
+        ("경기", "경기"),
+        ("부산", "부산"),
+        ("대구", "대구"),
+        ("대전", "대전"),
+        ("광주", "광주"),
+        ("울산", "울산"),
+        ("강원", "강원"),
+        ("충청남", "충남"),
+        ("충남", "충남"),
+        ("충청북", "충북"),
+        ("충북", "충북"),
+        ("전라남", "전남"),
+        ("전남", "전남"),
+        ("전라북", "전북"),
+        ("전북", "전북"),
+        ("경상남", "경남"),
+        ("경남", "경남"),
+        ("경상북", "경북"),
+        ("경북", "경북"),
+        ("제주", "제주"),
+    ):
+        if text.startswith(prefix):
+            return region
+    return "기타"
+
+
+def _mof_get(url: str, params: dict[str, Any], timeout: int = 20) -> dict[str, Any]:
+    key = get_data_go_kr_key()
+    query = {"serviceKey": key, "type": "json", **params}
+    resp = requests.get(url, params=query, timeout=timeout)
+    resp.raise_for_status()
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(f"해수부 API 비JSON 응답: {resp.text[:250]}") from exc
+    if "responseJson" not in data:
+        raise RuntimeError(f"해수부 API 예외 응답: {str(data)[:250]}")
+    return data["responseJson"]
+
+
+def fetch_mof_markets(num_of_rows: int = 100) -> list[dict[str, Any]]:
+    """Fetch nationwide Suhyup consignment market directory from MOF select0020List."""
+    collected: list[dict[str, Any]] = []
+    page_no = 1
+    while True:
+        payload = _mof_get(MOF_MARKET_URL, {"pageNo": page_no, "numOfRows": num_of_rows})
+        header = payload.get("header") or {}
+        code = header.get("resultCode")
+        if code == "03":
+            break
+        if code != "00":
+            raise RuntimeError(
+                f"해수부 위판장 정보 API 오류: {code} - {header.get('resultMsg')}"
+            )
+        items = (payload.get("body") or {}).get("item") or []
+        batch = items if isinstance(items, list) else [items]
+        if not batch:
+            break
+        collected.extend(batch)
+        total_count = int(header.get("totalCount") or 0)
+        if page_no * num_of_rows >= total_count:
+            break
+        page_no += 1
+    return collected
+
+
+def _match_seeded_market(
+    csmtmkt_code: str, mxtr_nm: str, csmtmkt_nm: str, addr: str, markets: list[Market]
+) -> Optional[Market]:
+    for m in markets:
+        if m.external_code and m.external_code == csmtmkt_code:
+            return m
+
+    combined = f"{mxtr_nm} {csmtmkt_nm} {addr}".replace(" ", "")
+    for m in markets:
+        hints = SEEDED_SUHYUP_HINTS.get(m.id, ())
+        if any(h in combined for h in hints):
+            return m
+    return None
+
+
+@transaction.atomic
+def sync_mof_markets(create_missing: bool = False) -> dict[str, int]:
+    """Link MOF Suhyup consignment market codes to existing Market rows (and optionally create new ones)."""
+    mof_items = fetch_mof_markets()
+    existing_markets = list(
+        Market.objects.filter(market_type__in=[MarketType.SEAFOOD, MarketType.ALL])
+    )
+    linked = 0
+    created = 0
+
+    for item in mof_items:
+        code = str(item.get("csmtmktCode") or "").strip()
+        mxtr_nm = str(item.get("mxtrNm") or "").strip()
+        mkt_nm = str(item.get("csmtmktNm") or "").strip()
+        addr = str(item.get("addr") or "").strip()
+        if not code or not mkt_nm:
+            continue
+
+        matched = _match_seeded_market(code, mxtr_nm, mkt_nm, addr, existing_markets)
+        if matched is not None:
+            if not matched.external_code:
+                matched.external_code = code
+                matched.data_source = "MOF_SUHYUP"
+                matched.save(update_fields=["external_code", "data_source"])
+                linked += 1
+            continue
+
+        if not create_missing:
+            continue
+
+        region = _extract_region(addr)
+        lat, lon = REGION_CENTERS.get(region, (35.1796, 129.0756))
+        full_name = f"{mxtr_nm.replace('수산업협동조합', '수협')} {mkt_nm}".strip()
+        if Market.objects.filter(name=full_name).exists():
+            continue
+
+        new_market = Market.objects.create(
+            market_type=MarketType.SEAFOOD,
+            name=full_name[:120],
+            short_name=f"{mkt_nm}({region})"[:80],
+            region=region,
+            address=addr[:255] or f"{region} 수협 위판장",
+            lat=lat,
+            lon=lon,
+            external_code=code,
+            data_source="MOF_SUHYUP",
+        )
+        existing_markets.append(new_market)
+        created += 1
+
+    return {"fetched": len(mof_items), "linked": linked, "created": created}
+
+
+def _normalize_seafood_name(raw_name: str) -> str:
+    name = (raw_name or "").strip()
+    for suffix in ("(생물)", "(선어)", "(활어)", "(냉동)", "류"):
+        if name.endswith(suffix) and len(name) > len(suffix) + 1:
+            name = name[: -len(suffix)].strip()
+    return name[:60]
+
+
+def fetch_mof_sales_for_date(
+    target_date: date,
+    num_of_rows: int = 100,
+    max_pages: int = 10,
+) -> list[dict[str, Any]]:
+    """Fetch consignment sales records from MOF select0040List for a single date."""
+    base_dt = target_date.strftime("%Y%m%d")
+    collected: list[dict[str, Any]] = []
+
+    for page_no in range(1, max_pages + 1):
+        payload = _mof_get(
+            MOF_SALE_URL,
+            {"pageNo": page_no, "numOfRows": num_of_rows, "baseDt": base_dt},
+        )
+        header = payload.get("header") or {}
+        code = header.get("resultCode")
+        if code == "03":
+            break
+        if code != "00":
+            raise RuntimeError(
+                f"해수부 위탁판매 현황 API 오류 ({base_dt}): {code} - {header.get('resultMsg')}"
+            )
+        items = (payload.get("body") or {}).get("item") or []
+        batch = items if isinstance(items, list) else [items]
+        if not batch:
+            break
+        collected.extend(batch)
+        total_count = int(header.get("totalCount") or 0)
+        if page_no * num_of_rows >= total_count:
+            break
+
+    return collected
+
+
+def sync_mof_auctions(
+    days: int = 3,
+    base_date: Optional[date] = None,
+    max_pages: int = 5,
+) -> dict[str, int]:
+    """Sync MOF Suhyup consignment sales into AuctionRecord for matched markets."""
+    anchor = base_date or date.today()
+    markets = list(
+        Market.objects.filter(market_type__in=[MarketType.SEAFOOD, MarketType.ALL])
+    )
+    by_code = {m.external_code: m for m in markets if m.external_code}
+
+    raw_rows = 0
+    matched_rows = 0
+    upserted = 0
+
+    for offset in range(days):
+        target_dt = anchor - timedelta(days=offset)
+        items = fetch_mof_sales_for_date(target_dt, max_pages=max_pages)
+        raw_rows += len(items)
+
+        grouped: dict[tuple[int, str, date, str], list[float]] = defaultdict(
+            lambda: [0.0, 0.0]
+        )
+        for item in items:
+            code = str(item.get("csmtmktCode") or "").strip()
+            mxtr_nm = str(item.get("mxtrNm") or "").strip()
+            mkt_nm = str(item.get("csmtmktNm") or "").strip()
+
+            market = by_code.get(code) or _match_seeded_market(
+                code, mxtr_nm, mkt_nm, "", markets
+            )
+            if market is None:
+                continue
+
+            item_name = _normalize_seafood_name(str(item.get("mprcStdCodeNm") or ""))
+            if not item_name:
+                continue
+
+            try:
+                wt_kg = float(item.get("csmtWt") or 0.0)
+                amount = float(item.get("csmtAmount") or 0.0)
+            except (TypeError, ValueError):
+                continue
+
+            if wt_kg <= 0 or amount <= 0:
+                continue
+
+            raw_dt = str(item.get("csmtDe") or "").strip()
+            try:
+                auc_dt = datetime.strptime(raw_dt, "%Y%m%d").date()
+            except ValueError:
+                auc_dt = target_dt
+
+            origin = str(item.get("orgplceSeNm") or "").strip() or f"{market.region} 연안"
+            key = (market.id, item_name, auc_dt, origin[:80])
+            grouped[key][0] += wt_kg
+            grouped[key][1] += amount
+            matched_rows += 1
+
+        if not grouped:
+            continue
+
+        with transaction.atomic():
+            for (market_id, item_name, auc_dt, origin), (
+                total_wt,
+                total_amt,
+            ) in grouped.items():
+                avg_price = round(total_amt / total_wt, 2)
+                AuctionRecord.objects.update_or_create(
+                    market_id=market_id,
+                    category_type=CategoryType.SEAFOOD,
+                    item_name=item_name,
+                    auction_date=auc_dt,
+                    origin_region=origin,
+                    defaults={
+                        "volume_kg": round(total_wt, 2),
+                        "avg_price_per_kg": avg_price,
+                    },
+                )
+                upserted += 1
+
+    return {
+        "days": days,
+        "raw_rows": raw_rows,
+        "matched_rows": matched_rows,
+        "upserted": upserted,
+    }
+
+
+def _at_get(url: str, params: dict[str, Any], timeout: int = 20) -> dict[str, Any]:
+    key = get_data_go_kr_key()
+    query = {"serviceKey": key, "returnType": "json", **params}
+    resp = requests.get(url, params=query, timeout=timeout)
+    resp.raise_for_status()
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(f"aT API 비JSON 응답: {resp.text[:250]}") from exc
+    if "response" not in data:
+        raise RuntimeError(f"aT API 예외 응답: {str(data)[:250]}")
+    return data["response"]
+
+
+def fetch_at_markets() -> list[dict[str, Any]]:
+    """Fetch nationwide 33 public wholesale markets from aT katCode/wholesaleMarkets."""
+    payload = _at_get(AT_WHOLESALE_MARKETS_URL, {"pageNo": 1, "numOfRows": 100})
+    header = payload.get("header") or {}
+    if str(header.get("resultCode")) != "0":
+        raise RuntimeError(
+            f"aT 도매시장 코드 API 오류: {header.get('resultCode')} - {header.get('resultMsg')}"
+        )
+    items = ((payload.get("body") or {}).get("items") or {}).get("item") or []
+    return items if isinstance(items, list) else [items]
+
+
+@transaction.atomic
+def sync_at_markets() -> dict[str, int]:
+    """Ensure existing AGRI/ALL markets are linked to official aT whsl_mrkt_cd codes."""
+    at_items = fetch_at_markets()
+    valid_codes = {str(it.get("whsl_mrkt_cd") or "").strip() for it in at_items}
+    linked = 0
+    for market_id, code in SEEDED_AT_CODES.items():
+        if code not in valid_codes:
+            continue
+        market = Market.objects.filter(id=market_id).first()
+        if market and not market.external_code:
+            market.external_code = code
+            market.data_source = "AT_WHOLESALE"
+            market.save(update_fields=["external_code", "data_source"])
+            linked += 1
+    return {"fetched": len(at_items), "linked": linked}
+
+
+def _classify_at_category(lclsf_nm: str, mclsf_nm: str) -> str:
+    combined = f"{lclsf_nm} {mclsf_nm}"
+    if any(k in combined for k in SEAFOOD_KEYWORDS):
+        return CategoryType.SEAFOOD
+    if any(k in combined for k in FRUIT_KEYWORDS):
+        return CategoryType.FRUIT
+    return CategoryType.VEGETABLE
+
+
+def fetch_at_trades_for_market_date(
+    whsl_mrkt_cd: str,
+    target_date: date,
+    num_of_rows: int = 100,
+    max_pages: int = 3,
+) -> list[dict[str, Any]]:
+    """Fetch settled wholesale trade records from aT katSale/trades for one market & date."""
+    ymd = target_date.strftime("%Y-%m-%d")
+    collected: list[dict[str, Any]] = []
+    for page_no in range(1, max_pages + 1):
+        payload = _at_get(
+            AT_TRADES_URL,
+            {
+                "pageNo": page_no,
+                "numOfRows": num_of_rows,
+                "cond[whsl_mrkt_cd::EQ]": whsl_mrkt_cd,
+                "cond[trd_clcln_ymd::EQ]": ymd,
+            },
+        )
+        header = payload.get("header") or {}
+        if str(header.get("resultCode")) != "0":
+            raise RuntimeError(
+                f"aT 정산정보 API 오류 ({whsl_mrkt_cd}, {ymd}): {header.get('resultCode')} - {header.get('resultMsg')}"
+            )
+        body = payload.get("body") or {}
+        items = (body.get("items") or {}).get("item") or []
+        batch = items if isinstance(items, list) else [items]
+        if not batch:
+            break
+        collected.extend(batch)
+        total_count = int(body.get("totalCount") or 0)
+        if page_no * num_of_rows >= total_count:
+            break
+    return collected
+
+
+def sync_at_auctions(
+    days: int = 2,
+    base_date: Optional[date] = None,
+    max_pages: int = 2,
+    max_markets: Optional[int] = None,
+) -> dict[str, int]:
+    """Sync aT katSale/trades into AuctionRecord for linked AGRI/ALL markets."""
+    anchor = base_date or (date.today() - timedelta(days=1))
+    markets = list(
+        Market.objects.filter(
+            market_type__in=[MarketType.AGRI, MarketType.ALL],
+            external_code__gt="",
+        ).order_by("id")
+    )
+    if max_markets is not None:
+        markets = markets[:max_markets]
+
+    raw_rows = 0
+    upserted = 0
+
+    for market in markets:
+        for offset in range(days):
+            target_dt = anchor - timedelta(days=offset)
+            items = fetch_at_trades_for_market_date(
+                market.external_code, target_dt, max_pages=max_pages
+            )
+            raw_rows += len(items)
+
+            grouped: dict[tuple[str, str, date, str], list[float]] = defaultdict(
+                lambda: [0.0, 0.0]
+            )
+            for item in items:
+                if str(item.get("unit_nm") or "").strip().lower() != "kg":
+                    continue
+                try:
+                    wt_kg = float(item.get("unit_tot_qty") or 0.0)
+                    tot_prc = float(item.get("totprc") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if wt_kg <= 0 or tot_prc <= 0:
+                    continue
+
+                lclsf = str(item.get("gds_lclsf_nm") or "").strip()
+                mclsf = str(item.get("gds_mclsf_nm") or "").strip()
+                sclsf = str(item.get("gds_sclsf_nm") or "").strip()
+                item_name = (sclsf if mclsf in ("", "기타") else mclsf)[:60]
+                if not item_name:
+                    continue
+
+                cat_type = _classify_at_category(lclsf, item_name)
+                if cat_type not in market.supported_categories:
+                    continue
+
+                origin = str(item.get("plor_nm") or "").strip() or f"{market.region} 산지"
+                key = (cat_type, item_name, target_dt, origin[:80])
+                grouped[key][0] += wt_kg
+                grouped[key][1] += tot_prc
+
+            if not grouped:
+                continue
+
+            with transaction.atomic():
+                for (cat_type, item_name, auc_dt, origin), (
+                    total_wt,
+                    total_amt,
+                ) in grouped.items():
+                    AuctionRecord.objects.update_or_create(
+                        market=market,
+                        category_type=cat_type,
+                        item_name=item_name,
+                        auction_date=auc_dt,
+                        origin_region=origin,
+                        defaults={
+                            "volume_kg": round(total_wt, 2),
+                            "avg_price_per_kg": round(total_amt / total_wt, 2),
+                        },
+                    )
+                    upserted += 1
+
+    return {
+        "markets": len(markets),
+        "days": days,
+        "raw_rows": raw_rows,
+        "upserted": upserted,
+    }
+
+
+def check_at_api_status() -> dict[str, dict[str, Any]]:
+    """Check whether aT (katCode / katSale) endpoints are responding normally."""
+    key = get_data_go_kr_key()
+    results: dict[str, dict[str, Any]] = {}
+    for label, url in (
+        ("katCode.wholesaleMarkets", AT_WHOLESALE_MARKETS_URL),
+        ("katSale.trades", AT_TRADES_URL),
+    ):
+        try:
+            resp = requests.get(
+                url,
+                params={"serviceKey": key, "pageNo": 1, "numOfRows": 1, "returnType": "json"},
+                timeout=10,
+            )
+            results[label] = {
+                "status_code": resp.status_code,
+                "ok": "HTTP_ERROR" not in resp.text and resp.status_code == 200,
+                "snippet": resp.text[:200].strip(),
+            }
+        except requests.RequestException as exc:
+            results[label] = {"status_code": None, "ok": False, "snippet": str(exc)}
+    return results
