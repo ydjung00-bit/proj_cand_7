@@ -9,6 +9,13 @@ const REGION_GROUPS = [
   { label: "강원 · 제주", regions: ["강원", "제주"] },
 ];
 
+const COAST_GROUPS = [
+  { label: "동해안 위판장 (강원 · 경북)", ids: [30, 31, 32, 33, 34, 35] },
+  { label: "남해안 위판장 (전남 · 경남)", ids: [36, 37, 38, 39, 40, 41, 42] },
+  { label: "서해안 위판장 (인천 · 경기 · 충남 · 전북 · 전남)", ids: [43, 44, 45, 46, 47, 48, 49] },
+];
+const COAST_MARKET_IDS = new Set(COAST_GROUPS.flatMap((g) => g.ids));
+
 export default function Navbar({
   markets,
   selectedMarketId,
@@ -23,7 +30,8 @@ export default function Navbar({
   const theme = getCategoryTheme(activeCategory);
   const activeMarket = markets.find((m) => m.market_id === selectedMarketId);
   const coveredRegions = new Set(REGION_GROUPS.flatMap((g) => g.regions));
-  const extraMarkets = markets.filter((m) => !coveredRegions.has(m.region));
+  const hubMarkets = markets.filter((m) => !COAST_MARKET_IDS.has(m.market_id));
+  const extraMarkets = hubMarkets.filter((m) => !coveredRegions.has(m.region));
 
   const BrandIcon =
     activeCategory === "VEGETABLE"
@@ -72,8 +80,29 @@ export default function Navbar({
               className={`appearance-none rounded-xl border border-slate-700 bg-slate-800/95 py-2 pl-9 pr-9 text-sm font-semibold text-white shadow-inner transition focus:outline-none focus:ring-2 ${theme.tw.selectHover}`}
             >
               {REGION_GROUPS.map((group) => {
-                const groupMarkets = markets.filter((m) =>
+                const groupMarkets = hubMarkets.filter((m) =>
                   group.regions.includes(m.region)
+                );
+                if (groupMarkets.length === 0) return null;
+                return (
+                  <optgroup key={group.label} label={group.label}>
+                    {groupMarkets.map((m) => {
+                      const peakName = m.top_peak_item || m.top_peak_species;
+                      return (
+                        <option key={m.market_id} value={m.market_id}>
+                          {m.short_name}
+                          {peakName
+                            ? ` · 🔥${peakName} (${Math.round(m.top_surge_ratio)}%)`
+                            : ""}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                );
+              })}
+              {COAST_GROUPS.map((group) => {
+                const groupMarkets = markets.filter((m) =>
+                  group.ids.includes(m.market_id)
                 );
                 if (groupMarkets.length === 0) return null;
                 return (
