@@ -46,7 +46,7 @@ REGION_CENTERS: dict[str, tuple[float, float]] = {
 # Existing seeded seafood market keywords -> Market.id
 SEEDED_SUHYUP_HINTS: dict[int, tuple[str, ...]] = {
     1: ("부산시수협", "자갈치", "공동어시장"),
-    3: ("통영수협", "통영"),
+    3: ("통영수협", "통영", "굴수하식"),
     4: ("여수수협", "여수"),
     6: ("인천수협", "경인", "연안부두"),
     7: ("포항수협", "죽도", "구룡포"),
@@ -304,8 +304,20 @@ def _parse_positive_float(val: Any) -> float:
 
 def unit_price(row: dict[str, Any]) -> Optional[float]:
     """Compute kg unit price strictly as total_amount / volume_kg; return None if either <= 0."""
-    raw_kg = row["물량(킬로그램)"] if "물량(킬로그램)" in row else row.get("csmtWt")
-    raw_total = row["총 판매액"] if "총 판매액" in row else row.get("csmtAmount")
+    if "물량(킬로그램)" in row:
+        raw_kg = row["물량(킬로그램)"]
+    elif "csmtWt" in row:
+        raw_kg = row.get("csmtWt")
+    else:
+        raw_kg = row.get("unit_tot_qty")
+
+    if "총 판매액" in row:
+        raw_total = row["총 판매액"]
+    elif "csmtAmount" in row:
+        raw_total = row.get("csmtAmount")
+    else:
+        raw_total = row.get("totprc")
+
     kg = _parse_positive_float(raw_kg)
     total = _parse_positive_float(raw_total)
     if kg <= 0 or total <= 0:
@@ -314,7 +326,13 @@ def unit_price(row: dict[str, Any]) -> Optional[float]:
 
 
 def _row_item_key(row: dict[str, Any]) -> str:
-    return str(row.get("수산물표준코드명") or row.get("mprcStdCodeNm") or "").strip()
+    return str(
+        row.get("수산물표준코드명")
+        or row.get("mprcStdCodeNm")
+        or row.get("gds_mclsf_nm")
+        or row.get("gds_sclsf_nm")
+        or ""
+    ).strip()
 
 
 def filter_outliers(
@@ -575,18 +593,17 @@ def sync_at_auctions(
                 market.external_code, target_dt, max_pages=max_pages
             )
             raw_rows += len(items)
+            kg_items = [
+                it for it in items if str(it.get("unit_nm") or "").strip().lower() == "kg"
+            ]
+            clean_items = filter_outliers(kg_items)
 
             grouped: dict[tuple[str, str, date, str], list[float]] = defaultdict(
                 lambda: [0.0, 0.0]
             )
-            for item in items:
-                if str(item.get("unit_nm") or "").strip().lower() != "kg":
-                    continue
-                try:
-                    wt_kg = float(item.get("unit_tot_qty") or 0.0)
-                    tot_prc = float(item.get("totprc") or 0.0)
-                except (TypeError, ValueError):
-                    continue
+            for item in clean_items:
+                wt_kg = _parse_positive_float(item.get("unit_tot_qty"))
+                tot_prc = _parse_positive_float(item.get("totprc"))
                 if wt_kg <= 0 or tot_prc <= 0:
                     continue
 

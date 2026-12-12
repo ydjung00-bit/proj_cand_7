@@ -266,5 +266,5 @@ class MofUnitPriceAndOutlierTests(TestCase):
             item_name="굴",
             auction_date=date(2026, 10, 23),
         )
-        self.assertEqual(rec.volume_kg, 10495.0)
-        self.assertEqual(round(rec.avg_price_per_kg), 8417)
+        self.assertEqual(rec.volume_kg, 262255.0)
+        self.assertEqual(round(rec.avg_price_per_kg), 8053)

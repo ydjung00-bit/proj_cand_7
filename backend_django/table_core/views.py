@@ -1,4 +1,6 @@
 from datetime import date, datetime, timedelta
+import logging
+import os
 import threading
 from typing import Optional
 
@@ -40,17 +42,49 @@ from table_core.services.predictor import (
 from table_core.services.public_data_sync import sync_recent_public_data_safe
 
 _SEED_LOCK = threading.Lock()
+_AUTO_SYNC_LOCK = threading.Lock()
+_LAST_AUTO_SYNC_DATE: Optional[date] = None
+_logger = logging.getLogger(__name__)
+
+
+def _trigger_daily_auto_sync_async() -> None:
+    """When running on a new day with DATA_GO_KR_API_KEY configured, sync today's data in background."""
+    global _LAST_AUTO_SYNC_DATE
+    if not os.environ.get("DATA_GO_KR_API_KEY", "").strip():
+        return
+    today = date.today()
+    if _LAST_AUTO_SYNC_DATE == today:
+        return
+    with _AUTO_SYNC_LOCK:
+        if _LAST_AUTO_SYNC_DATE == today:
+            return
+        latest = resolve_latest_auction_date()
+        if latest >= today:
+            _LAST_AUTO_SYNC_DATE = today
+            return
+        _LAST_AUTO_SYNC_DATE = today
+
+    def _worker():
+        try:
+            sync_recent_public_data_safe(days=2)
+            run_forecast_pipeline()
+        except Exception as exc:
+            _logger.warning("일일 자동 공공데이터 동기화 실패: %s", exc)
+
+    threading.Thread(target=_worker, daemon=True, name="daily-public-sync").start()
 
 
 def ensure_agrisea_ready() -> None:
-    """Thread-safe lazy bootstrap if database was reset before server start."""
+    """Thread-safe lazy bootstrap and daily auto-sync trigger."""
     if Market.objects.exists() and SeasonalPrediction.objects.exists():
+        _trigger_daily_auto_sync_async()
         return
     with _SEED_LOCK:
         if not Market.objects.exists():
             call_command("seed_agrisea")
         elif not SeasonalPrediction.objects.exists():
             run_forecast_pipeline()
+    _trigger_daily_auto_sync_async()
 
 
 def _parse_int(val: Optional[str], default: Optional[int] = None) -> Optional[int]:
