@@ -89,7 +89,7 @@ class Command(BaseCommand):
         at_sale_stats = sync_at_auctions(
             days=options["days"],
             base_date=base_dt,
-            max_pages=min(options["max_pages"], 3),
+            max_pages=min(options["max_pages"], 2),
         )
         self.stdout.write(
             self.style.SUCCESS(

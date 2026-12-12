@@ -726,66 +726,79 @@ def sync_at_auctions(
     upserted = 0
     db_prices = _load_db_prices_by_item()
 
-    for market in markets:
-        for offset in range(days):
-            target_dt = anchor - timedelta(days=offset)
-            items = fetch_at_trades_for_market_date(
-                market.external_code, target_dt, max_pages=max_pages
-            )
-            raw_rows += len(items)
-            kg_items = [
-                it for it in items if str(it.get("unit_nm") or "").strip().lower() == "kg"
-            ]
-            clean_items = filter_outliers(kg_items, db_prices=db_prices)
-            outliers_excluded += len(kg_items) - len(clean_items)
+    tasks = [
+        (market, anchor - timedelta(days=offset))
+        for market in markets
+        for offset in range(days)
+    ]
 
-            grouped: dict[tuple[str, str, date, str], list[float]] = defaultdict(
-                lambda: [0.0, 0.0]
-            )
-            for item in clean_items:
-                wt_kg = _parse_positive_float(item.get("unit_tot_qty"))
-                tot_prc = _parse_positive_float(item.get("totprc"))
-                if wt_kg <= 0 or tot_prc <= 0:
-                    continue
+    def _fetch_pair(pair: tuple[Market, date]) -> tuple[Market, date, list[dict[str, Any]]]:
+        mkt, dt = pair
+        return mkt, dt, fetch_at_trades_for_market_date(
+            mkt.external_code, dt, max_pages=max_pages
+        )
 
-                lclsf = str(item.get("gds_lclsf_nm") or "").strip()
-                mclsf = str(item.get("gds_mclsf_nm") or "").strip()
-                sclsf = str(item.get("gds_sclsf_nm") or "").strip()
-                item_name = (sclsf if mclsf in ("", "기타") else mclsf)[:60]
-                if not item_name:
-                    continue
+    fetched_batches: list[tuple[Market, date, list[dict[str, Any]]]] = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(_fetch_pair, pair) for pair in tasks]
+        for fut in as_completed(futures):
+            fetched_batches.append(fut.result())
 
-                cat_type = _classify_at_category(lclsf, item_name)
-                if cat_type not in market.supported_categories:
-                    continue
+    for market, target_dt, items in fetched_batches:
+        raw_rows += len(items)
+        kg_items = [
+            it for it in items if str(it.get("unit_nm") or "").strip().lower() == "kg"
+        ]
+        clean_items = filter_outliers(kg_items, db_prices=db_prices)
+        outliers_excluded += len(kg_items) - len(clean_items)
 
-                origin = str(item.get("plor_nm") or "").strip() or f"{market.region} 산지"
-                key = (cat_type, item_name, target_dt, origin[:80])
-                grouped[key][0] += wt_kg
-                grouped[key][1] += tot_prc
-
-            if not grouped:
+        grouped: dict[tuple[str, str, date, str], list[float]] = defaultdict(
+            lambda: [0.0, 0.0]
+        )
+        for item in clean_items:
+            wt_kg = _parse_positive_float(item.get("unit_tot_qty"))
+            tot_prc = _parse_positive_float(item.get("totprc"))
+            if wt_kg <= 0 or tot_prc <= 0:
                 continue
 
-            with transaction.atomic():
-                for (cat_type, item_name, auc_dt, origin), (
-                    total_wt,
-                    total_amt,
-                ) in grouped.items():
-                    AuctionRecord.objects.update_or_create(
-                        market=market,
-                        category_type=cat_type,
-                        item_name=item_name,
-                        auction_date=auc_dt,
-                        origin_region=origin,
-                        defaults={
-                            "volume_kg": round(total_wt, 2),
-                            "avg_price_per_kg": round(total_amt / total_wt, 2),
-                            "is_outlier": False,
-                        },
-                    )
-                    db_prices[item_name].append(round(total_amt / total_wt, 2))
-                    upserted += 1
+            lclsf = str(item.get("gds_lclsf_nm") or "").strip()
+            mclsf = str(item.get("gds_mclsf_nm") or "").strip()
+            sclsf = str(item.get("gds_sclsf_nm") or "").strip()
+            item_name = (sclsf if mclsf in ("", "기타") else mclsf)[:60]
+            if not item_name:
+                continue
+
+            cat_type = _classify_at_category(lclsf, item_name)
+            if cat_type not in market.supported_categories:
+                continue
+
+            origin = str(item.get("plor_nm") or "").strip() or f"{market.region} 산지"
+            key = (cat_type, item_name, target_dt, origin[:80])
+            grouped[key][0] += wt_kg
+            grouped[key][1] += tot_prc
+
+        if not grouped:
+            continue
+
+        with transaction.atomic():
+            for (cat_type, item_name, auc_dt, origin), (
+                total_wt,
+                total_amt,
+            ) in grouped.items():
+                AuctionRecord.objects.update_or_create(
+                    market=market,
+                    category_type=cat_type,
+                    item_name=item_name,
+                    auction_date=auc_dt,
+                    origin_region=origin,
+                    defaults={
+                        "volume_kg": round(total_wt, 2),
+                        "avg_price_per_kg": round(total_amt / total_wt, 2),
+                        "is_outlier": False,
+                    },
+                )
+                db_prices[item_name].append(round(total_amt / total_wt, 2))
+                upserted += 1
 
     post_filter = flag_db_outliers()
     return {
