@@ -3,9 +3,11 @@ import {
   ArrowLeft,
   BrainCircuit,
   Calendar,
+  Download,
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
+import * as XLSX from "xlsx";
 import {
   Area,
   CartesianGrid,
@@ -129,6 +131,40 @@ export default function PriceTrendPage({
 
   const summary = data?.summary || {};
   const reversedSeries = useMemo(() => [...series].reverse(), [series]);
+
+  const handleExportExcel = () => {
+    if (!reversedSeries.length) return;
+    const rows = reversedSeries.map((row) => {
+      const avgP = row.avg_price ?? (row.is_forecast ? row.predicted_price : row.actual_price) ?? 0;
+      return {
+        구분: row.is_forecast ? "AI 예측" : row.day_offset === 0 ? "기준일" : "실측",
+        일자: row.date,
+        표시: row.label,
+        "최소가(원/kg)": row.min_price != null ? row.min_price : "-",
+        "평균 경락가(원/kg)": avgP,
+        "최대가(원/kg)": row.max_price != null ? row.max_price : "-",
+        "전일 대비(%)": row.daily_change_pct ?? 0,
+        "출하량(kg)": Math.round(row.volume_kg || 0),
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [
+      { wch: 10 },
+      { wch: 13 },
+      { wch: 12 },
+      { wch: 15 },
+      { wch: 18 },
+      { wch: 15 },
+      { wch: 13 },
+      { wch: 14 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "일일가격변동");
+    const mName = (data?.market?.short_name || "시장").replace(/[\\/:*?"<>|]/g, "_");
+    const iName = (data?.selected_item || "품목").replace(/[\\/:*?"<>|]/g, "_");
+    const dt = data?.latest_date || "latest";
+    XLSX.writeFile(wb, `${mName}_${iName}_일일가격변동_${dt}.xlsx`);
+  };
 
   return (
     <div className="flex-1 overflow-y-auto bg-slate-100">
@@ -376,23 +412,36 @@ export default function PriceTrendPage({
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           {/* Daily Price Fluctuation Table */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-2">
-            <h3 className="mb-3 text-sm font-extrabold text-slate-900">
-              일자별 가격 변동 내역 ({reversedSeries.length}일)
-            </h3>
-            <div className="max-h-96 overflow-y-auto rounded-xl border border-slate-200">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                일자별 가격 변동 내역 ({reversedSeries.length}일)
+              </h3>
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                disabled={!reversedSeries.length || loading}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-600/30 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Excel (.xlsx) 내보내기</span>
+              </button>
+            </div>
+            <div className="max-h-96 overflow-x-auto overflow-y-auto rounded-xl border border-slate-200">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-slate-50 text-[11px] font-bold text-slate-600">
                   <tr>
                     <th className="px-3 py-2">구분</th>
                     <th className="px-3 py-2">일자</th>
-                    <th className="px-3 py-2 text-right">경락가 (원/kg)</th>
+                    <th className="px-3 py-2 text-right">최소가 (원/kg)</th>
+                    <th className="px-3 py-2 text-right">평균 경락가 (원/kg)</th>
+                    <th className="px-3 py-2 text-right">최대가 (원/kg)</th>
                     <th className="px-3 py-2 text-right">전일 대비</th>
                     <th className="px-3 py-2 text-right">출하량 (kg)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {reversedSeries.map((row) => {
-                    const p = row.is_forecast ? row.predicted_price : row.actual_price;
+                    const avgP = row.avg_price ?? (row.is_forecast ? row.predicted_price : row.actual_price);
                     return (
                       <tr
                         key={`${row.date}-${row.day_offset}`}
@@ -411,11 +460,17 @@ export default function PriceTrendPage({
                             {row.is_forecast ? "AI 예측" : row.day_offset === 0 ? "기준일" : "실측"}
                           </span>
                         </td>
-                        <td className="px-3 py-2 font-semibold text-slate-800">
+                        <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-800">
                           {row.date} <span className="text-slate-400">({row.label})</span>
                         </td>
-                        <td className="px-3 py-2 text-right font-extrabold text-slate-900">
-                          {Number(p || 0).toLocaleString()}원
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-cyan-700">
+                          {row.min_price != null ? `${Number(row.min_price).toLocaleString()}원` : "-"}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-extrabold text-slate-900">
+                          {Number(avgP || 0).toLocaleString()}원
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-rose-700">
+                          {row.max_price != null ? `${Number(row.max_price).toLocaleString()}원` : "-"}
                         </td>
                         <td
                           className={`px-3 py-2 text-right font-bold ${

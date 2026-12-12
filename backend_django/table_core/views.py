@@ -638,12 +638,18 @@ def forecast_price_trends(request):
     )
 
     daily_hist: dict[date, list[float]] = {}
+    daily_min: dict[date, float] = {}
+    daily_max: dict[date, float] = {}
     for rec in hist_records:
         d = rec["auction_date"]
         acc = daily_hist.setdefault(d, [0.0, 0.0])
         vol = float(rec["volume_kg"])
+        p = float(rec["avg_price_per_kg"])
         acc[0] += vol
-        acc[1] += vol * float(rec["avg_price_per_kg"])
+        acc[1] += vol * p
+        if p > 0:
+            daily_min[d] = min(daily_min[d], p) if d in daily_min else p
+            daily_max[d] = max(daily_max[d], p) if d in daily_max else p
 
     avg_30d_price = round(float(selected_pred.avg_30d_price_per_kg)) if selected_pred else 0
     daily_series: list[dict] = []
@@ -652,6 +658,8 @@ def forecast_price_trends(request):
     for d in sorted(daily_hist.keys()):
         vol_sum, price_weighted = daily_hist[d]
         price_val = round(price_weighted / vol_sum) if vol_sum > 0 else 0
+        min_val = round(daily_min.get(d, price_val))
+        max_val = round(daily_max.get(d, price_val))
         chg_pct = (
             round(((price_val - prev_price) / prev_price) * 100, 2)
             if prev_price and prev_price > 0
@@ -664,6 +672,9 @@ def forecast_price_trends(request):
                 "date": d.isoformat(),
                 "label": f"{d.month}/{d.day}({WEEKDAY_KO[d.weekday()]})" if offset != 0 else "오늘",
                 "day_offset": offset,
+                "min_price": min_val,
+                "avg_price": price_val,
+                "max_price": max_val,
                 "actual_price": price_val,
                 "predicted_price": price_val if offset == 0 else None,
                 "avg_30d_price": avg_30d_price,
@@ -689,6 +700,9 @@ def forecast_price_trends(request):
                 "date": d.isoformat(),
                 "label": f"D+{fp.day_offset}({WEEKDAY_KO[d.weekday()]})",
                 "day_offset": fp.day_offset,
+                "min_price": None,
+                "avg_price": pred_p,
+                "max_price": None,
                 "actual_price": None,
                 "predicted_price": pred_p,
                 "avg_30d_price": avg_30d_price,
