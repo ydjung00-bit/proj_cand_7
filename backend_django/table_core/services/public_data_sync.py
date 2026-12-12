@@ -2,14 +2,22 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+import logging
 import os
 import re
+from statistics import median
 from typing import Any, Optional
 
 import requests
 from django.db import transaction
 
 from table_core.models import AuctionRecord, CategoryType, Market, MarketType
+
+logger = logging.getLogger(__name__)
+
+OUTLIER_LOW_RATIO = 0.2
+OUTLIER_HIGH_RATIO = 5.0
+MIN_OUTLIER_SAMPLE_COUNT = 5
 
 MOF_MARKET_URL = "https://apis.data.go.kr/1192000/select0020List/getselect0020List"
 MOF_SALE_URL = "https://apis.data.go.kr/1192000/select0040List/getselect0040List"
@@ -282,6 +290,85 @@ def fetch_mof_sales_for_date(
     return collected
 
 
+def _parse_positive_float(val: Any) -> float:
+    if val is None:
+        return 0.0
+    try:
+        cleaned = str(val).replace(",", "").strip()
+        if not cleaned:
+            return 0.0
+        return float(cleaned)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def unit_price(row: dict[str, Any]) -> Optional[float]:
+    """Compute kg unit price strictly as total_amount / volume_kg; return None if either <= 0."""
+    raw_kg = row["물량(킬로그램)"] if "물량(킬로그램)" in row else row.get("csmtWt")
+    raw_total = row["총 판매액"] if "총 판매액" in row else row.get("csmtAmount")
+    kg = _parse_positive_float(raw_kg)
+    total = _parse_positive_float(raw_total)
+    if kg <= 0 or total <= 0:
+        return None
+    return total / kg
+
+
+def _row_item_key(row: dict[str, Any]) -> str:
+    return str(row.get("수산물표준코드명") or row.get("mprcStdCodeNm") or "").strip()
+
+
+def filter_outliers(
+    rows: list[dict[str, Any]],
+    low: float = OUTLIER_LOW_RATIO,
+    high: float = OUTLIER_HIGH_RATIO,
+    min_samples: int = MIN_OUTLIER_SAMPLE_COUNT,
+) -> list[dict[str, Any]]:
+    """Filter per-item unit price outliers outside [median * low, median * high] when >= min_samples."""
+    prices: dict[str, list[float]] = defaultdict(list)
+    for r in rows:
+        p = unit_price(r)
+        r["단가_원perkg"] = p
+        item_key = _row_item_key(r)
+        if p is not None and p > 0 and item_key:
+            prices[item_key].append(p)
+
+    med = {k: median(v) for k, v in prices.items() if len(v) >= min_samples}
+
+    kept: list[dict[str, Any]] = []
+    outliers: list[tuple[dict[str, Any], float]] = []
+
+    for r in rows:
+        p = r.get("단가_원perkg")
+        if p is None or p <= 0:
+            continue
+        item_key = _row_item_key(r)
+        m = med.get(item_key)
+        if m is not None and not (m * low <= p <= m * high):
+            outliers.append((r, m))
+            continue
+        kept.append(r)
+
+    if outliers:
+        samples = []
+        for r, m in outliers[:5]:
+            dt = r.get("위판일자") or r.get("csmtDe") or "-"
+            coop = r.get("조합명") or r.get("mxtrNm") or "-"
+            mkt = r.get("위판장명") or r.get("csmtmktNm") or "-"
+            item_nm = _row_item_key(r) or "-"
+            samples.append(
+                f"{dt} · {coop} · {mkt} · {item_nm} · {round(r['단가_원perkg']):,}원/kg (중앙값 {round(m):,}원)"
+            )
+        logger.warning(
+            "해수부 위판 이상치 %d건 제외 (기준: 중앙값×%.2f~%.2f): %s",
+            len(outliers),
+            low,
+            high,
+            " | ".join(samples),
+        )
+
+    return kept
+
+
 def sync_mof_auctions(
     days: int = 3,
     base_date: Optional[date] = None,
@@ -295,6 +382,7 @@ def sync_mof_auctions(
     by_code = {m.external_code: m for m in markets if m.external_code}
 
     raw_rows = 0
+    outliers_excluded = 0
     matched_rows = 0
     upserted = 0
 
@@ -302,11 +390,13 @@ def sync_mof_auctions(
         target_dt = anchor - timedelta(days=offset)
         items = fetch_mof_sales_for_date(target_dt, max_pages=max_pages)
         raw_rows += len(items)
+        clean_items = filter_outliers(items)
+        outliers_excluded += len(items) - len(clean_items)
 
         grouped: dict[tuple[int, str, date, str], list[float]] = defaultdict(
             lambda: [0.0, 0.0]
         )
-        for item in items:
+        for item in clean_items:
             code = str(item.get("csmtmktCode") or "").strip()
             mxtr_nm = str(item.get("mxtrNm") or "").strip()
             mkt_nm = str(item.get("csmtmktNm") or "").strip()
@@ -321,12 +411,8 @@ def sync_mof_auctions(
             if not item_name:
                 continue
 
-            try:
-                wt_kg = float(item.get("csmtWt") or 0.0)
-                amount = float(item.get("csmtAmount") or 0.0)
-            except (TypeError, ValueError):
-                continue
-
+            wt_kg = _parse_positive_float(item.get("csmtWt"))
+            amount = _parse_positive_float(item.get("csmtAmount"))
             if wt_kg <= 0 or amount <= 0:
                 continue
 
@@ -367,6 +453,7 @@ def sync_mof_auctions(
     return {
         "days": days,
         "raw_rows": raw_rows,
+        "outliers_excluded": outliers_excluded,
         "matched_rows": matched_rows,
         "upserted": upserted,
     }

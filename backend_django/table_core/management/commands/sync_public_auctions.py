@@ -72,6 +72,7 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 f"  -> {sale_stats['days']}일치 원본 {sale_stats['raw_rows']}건 중 "
+                f"이상치 {sale_stats.get('outliers_excluded', 0)}건 제외 · "
                 f"매칭 {sale_stats['matched_rows']}건 -> AuctionRecord {sale_stats['upserted']}건 적재 완료"
             )
         )

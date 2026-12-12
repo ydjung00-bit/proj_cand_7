@@ -1,0 +1,270 @@
+from datetime import date
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from table_core.models import AuctionRecord, CategoryType, Market, MarketType
+from table_core.services.public_data_sync import (
+    OUTLIER_HIGH_RATIO,
+    OUTLIER_LOW_RATIO,
+    filter_outliers,
+    sync_mof_auctions,
+    unit_price,
+)
+
+
+class MofUnitPriceAndOutlierTests(TestCase):
+    def setUp(self):
+        self.oyster_rows = [
+            # 굴수하식수산업협동조합 유통판매과 (5행 -> 정상 통과)
+            {
+                "위판일자": "2026-10-22",
+                "조합명": "굴수하식수산업협동조합",
+                "위판장명": "유통판매과",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 68680,
+                "총 판매액": "594,924,000",
+                "평균가": 85945,
+            },
+            {
+                "위판일자": "2026-10-23",
+                "조합명": "굴수하식수산업협동조합",
+                "위판장명": "유통판매과",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 76500,
+                "총 판매액": "581,968,000",
+                "평균가": 85945,
+            },
+            {
+                "위판일자": "2026-10-26",
+                "조합명": "굴수하식수산업협동조합",
+                "위판장명": "유통판매과",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 106580,
+                "총 판매액": "846,735,000",
+                "평균가": 85945,
+            },
+            {
+                "위판일자": "2026-10-28",
+                "조합명": "굴수하식수산업협동조합",
+                "위판장명": "유통판매과",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 108810,
+                "총 판매액": "898,829,000",
+                "평균가": 85945,
+            },
+            {
+                "위판일자": "2026-10-30",
+                "조합명": "굴수하식수산업협동조합",
+                "위판장명": "유통판매과",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 106260,
+                "총 판매액": "1,082,615,000",
+                "평균가": 85945,
+            },
+            # 통영수산업협동조합 도천위판장 (3행 -> 250원/kg, 이상치 제외)
+            {
+                "위판일자": "2026-10-07",
+                "조합명": "통영수산업협동조합",
+                "위판장명": "도천위판장",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 13040,
+                "총 판매액": "3,260,000",
+                "평균가": 2500,
+            },
+            {
+                "위판일자": "2026-10-09",
+                "조합명": "통영수산업협동조합",
+                "위판장명": "도천위판장",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 15190,
+                "총 판매액": "3,797,500",
+                "평균가": 2500,
+            },
+            {
+                "위판일자": "2026-10-21",
+                "조합명": "통영수산업협동조합",
+                "위판장명": "도천위판장",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 14000,
+                "총 판매액": "3,500,000",
+                "평균가": 2500,
+            },
+            # 통영수산업협동조합 견유위판장 (4행 -> 정상 통과)
+            {
+                "위판일자": "2026-10-23",
+                "조합명": "통영수산업협동조합",
+                "위판장명": "견유위판장",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 10495,
+                "총 판매액": "88,335,800",
+                "평균가": 84170,
+            },
+            {
+                "위판일자": "2026-10-26",
+                "조합명": "통영수산업협동조합",
+                "위판장명": "견유위판장",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 8921,
+                "총 판매액": "73,403,400",
+                "평균가": 82280,
+            },
+            {
+                "위판일자": "2026-10-27",
+                "조합명": "통영수산업협동조합",
+                "위판장명": "견유위판장",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 13548,
+                "총 판매액": "105,967,400",
+                "평균가": 78220,
+            },
+            {
+                "위판일자": "2026-10-29",
+                "조합명": "통영수산업협동조합",
+                "위판장명": "견유위판장",
+                "수산물표준코드명": "굴(참굴)",
+                "물량(킬로그램)": 15331,
+                "총 판매액": "127,605,200",
+                "평균가": 83230,
+            },
+        ]
+
+    def test_oyster_october_2026_sample_filtering_and_logging(self):
+        self.assertEqual(OUTLIER_LOW_RATIO, 0.2)
+        self.assertEqual(OUTLIER_HIGH_RATIO, 5.0)
+
+        with self.assertLogs("table_core.services.public_data_sync", level="WARNING") as cm:
+            filtered = filter_outliers(self.oyster_rows)
+
+        self.assertEqual(len(filtered), 9)
+
+        gulsu = [r for r in filtered if r["조합명"] == "굴수하식수산업협동조합"]
+        self.assertEqual(len(gulsu), 5)
+        self.assertEqual(
+            [round(r["단가_원perkg"]) for r in gulsu],
+            [8662, 7607, 7945, 8261, 10188],
+        )
+
+        gyeonyu = [r for r in filtered if r["위판장명"] == "견유위판장"]
+        self.assertEqual(len(gyeonyu), 4)
+        self.assertEqual(
+            [round(r["단가_원perkg"]) for r in gyeonyu],
+            [8417, 8228, 7822, 8323],
+        )
+
+        docheon = [r for r in filtered if r["위판장명"] == "도천위판장"]
+        self.assertEqual(len(docheon), 0)
+
+        log_text = "\n".join(cm.output)
+        self.assertIn("이상치 3건 제외", log_text)
+        self.assertIn("도천위판장", log_text)
+        self.assertIn("250원/kg", log_text)
+
+    def test_under_five_rows_skips_median_outlier_filter(self):
+        rows = [
+            {"수산물표준코드명": "소량어종", "물량(킬로그램)": 100, "총 판매액": 1000000},
+            {"수산물표준코드명": "소량어종", "물량(킬로그램)": 100, "총 판매액": 1000000},
+            {"수산물표준코드명": "소량어종", "물량(킬로그램)": 100, "총 판매액": 1000000},
+            {"수산물표준코드명": "소량어종", "물량(킬로그램)": 100, "총 판매액": 10000},  # 100원/kg
+        ]
+        filtered = filter_outliers(rows)
+        self.assertEqual(len(filtered), 4)
+
+    def test_zero_or_negative_volume_and_amount_excluded(self):
+        self.assertIsNone(unit_price({"물량(킬로그램)": 0, "총 판매액": 10000}))
+        self.assertIsNone(unit_price({"물량(킬로그램)": -5, "총 판매액": 10000}))
+        self.assertIsNone(unit_price({"물량(킬로그램)": 10, "총 판매액": 0}))
+        self.assertIsNone(unit_price({"물량(킬로그램)": 10, "총 판매액": -500}))
+
+    def test_sync_mof_auctions_uses_total_over_kg_and_drops_outliers(self):
+        tongyeong = Market.objects.create(
+            id=3,
+            name="통영수협위판장",
+            short_name="통영수협(경남)",
+            market_type=MarketType.SEAFOOD,
+            region="경남",
+            address="경남 통영시",
+            lat=34.8414,
+            lon=128.4256,
+            external_code="351001",
+            data_source="MOF_SUHYUP",
+        )
+        mof_api_rows = [
+            {
+                "csmtDe": "20261023",
+                "mxtrCode": "351",
+                "mxtrNm": "통영수산업협동조합",
+                "csmtmktCode": "351001",
+                "csmtmktNm": "견유위판장",
+                "mprcStdCodeNm": "굴(참굴)",
+                "csmtWt": "10495",
+                "csmtAmount": "88335800",
+                "csmtUntpc": "84170",
+                "orgplceSeNm": "경남 통영",
+            },
+            {
+                "csmtDe": "20261023",
+                "mxtrCode": "351",
+                "mxtrNm": "통영수산업협동조합",
+                "csmtmktCode": "351001",
+                "csmtmktNm": "도천위판장",
+                "mprcStdCodeNm": "굴(참굴)",
+                "csmtWt": "14000",
+                "csmtAmount": "3500000",
+                "csmtUntpc": "2500",
+                "orgplceSeNm": "경남 통영",
+            },
+            # Add 3 more normal rows so sample size >= 5
+            {
+                "csmtDe": "20261023",
+                "mxtrCode": "999",
+                "mxtrNm": "굴수하식수산업협동조합",
+                "csmtmktCode": "999001",
+                "csmtmktNm": "유통판매과",
+                "mprcStdCodeNm": "굴(참굴)",
+                "csmtWt": "68680",
+                "csmtAmount": "594924000",
+                "csmtUntpc": "85945",
+                "orgplceSeNm": "경남 통영",
+            },
+            {
+                "csmtDe": "20261023",
+                "mxtrCode": "999",
+                "mxtrNm": "굴수하식수산업협동조합",
+                "csmtmktCode": "999001",
+                "csmtmktNm": "유통판매과",
+                "mprcStdCodeNm": "굴(참굴)",
+                "csmtWt": "76500",
+                "csmtAmount": "581968000",
+                "csmtUntpc": "85945",
+                "orgplceSeNm": "경남 통영",
+            },
+            {
+                "csmtDe": "20261023",
+                "mxtrCode": "999",
+                "mxtrNm": "굴수하식수산업협동조합",
+                "csmtmktCode": "999001",
+                "csmtmktNm": "유통판매과",
+                "mprcStdCodeNm": "굴(참굴)",
+                "csmtWt": "106580",
+                "csmtAmount": "846735000",
+                "csmtUntpc": "85945",
+                "orgplceSeNm": "경남 통영",
+            },
+        ]
+
+        with patch(
+            "table_core.services.public_data_sync.fetch_mof_sales_for_date",
+            return_value=mof_api_rows,
+        ):
+            stats = sync_mof_auctions(days=1, base_date=date(2026, 10, 23), max_pages=1)
+
+        self.assertEqual(stats["outliers_excluded"], 1)
+        rec = AuctionRecord.objects.get(
+            market=tongyeong,
+            category_type=CategoryType.SEAFOOD,
+            item_name="굴",
+            auction_date=date(2026, 10, 23),
+        )
+        self.assertEqual(rec.volume_kg, 10495.0)
+        self.assertEqual(round(rec.avg_price_per_kg), 8417)
