@@ -1,4 +1,4 @@
-import { Anchor, ChevronDown, Leaf, MapPin, RefreshCw, ShieldCheck, Sparkles, Sprout, Waves } from "lucide-react";
+import { Anchor, ChevronDown, Leaf, LineChart, MapPin, RefreshCw, ShieldCheck, Sparkles, Sprout, Waves } from "lucide-react";
 import { getCategoryTheme } from "../theme";
 
 const REGION_GROUPS = [
@@ -24,6 +24,8 @@ export default function Navbar({
   isBatchRunning,
   lastBatchInfo,
   activeCategory,
+  activeView = "dashboard",
+  onTogglePriceTrends,
 }) {
   const apiBase = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
   const adminHref = `${apiBase}/admin/`;
@@ -146,6 +148,19 @@ export default function Navbar({
               <span>{activeMarket.region} 권역</span>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={onTogglePriceTrends}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition ${
+              activeView === "price-trends"
+                ? "border-indigo-400 bg-indigo-600 text-white shadow-sm"
+                : "border-slate-700 bg-slate-800/80 text-slate-200 hover:border-slate-500 hover:bg-slate-800 hover:text-white"
+            }`}
+          >
+            <LineChart className={`h-3.5 w-3.5 ${activeView === "price-trends" ? "text-white" : theme.tw.iconText}`} />
+            <span>일일 가격 추이</span>
+          </button>
 
           <a
             href={adminHref}

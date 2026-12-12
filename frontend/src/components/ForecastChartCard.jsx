@@ -58,6 +58,7 @@ export default function ForecastChartCard({
   forecastData,
   loading,
   activeCategory,
+  onOpenPriceTrends,
 }) {
   const theme = getCategoryTheme(activeCategory);
 
@@ -100,12 +101,23 @@ export default function ForecastChartCard({
               딥러닝 7일 출하·단가 예측
             </h3>
           </div>
-          <span
-            title={forecastData.model_name || "MLPRegressor(64,32)-TimeSeries"}
-            className="shrink-0 whitespace-nowrap rounded-full border border-indigo-400/35 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold text-indigo-200"
-          >
-            {displayModelBadge}
-          </span>
+          <div className="flex items-center gap-1.5">
+            {onOpenPriceTrends && (
+              <button
+                type="button"
+                onClick={onOpenPriceTrends}
+                className="shrink-0 whitespace-nowrap rounded-full border border-cyan-400/40 bg-cyan-500/20 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 transition hover:bg-cyan-500/35"
+              >
+                일일 가격변동 추이 →
+              </button>
+            )}
+            <span
+              title={forecastData.model_name || "MLPRegressor(64,32)-TimeSeries"}
+              className="shrink-0 whitespace-nowrap rounded-full border border-indigo-400/35 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold text-indigo-200"
+            >
+              {displayModelBadge}
+            </span>
+          </div>
         </div>
 
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">

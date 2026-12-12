@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 import os
+import re
 from typing import Any, Optional
 
 import requests
@@ -226,11 +227,24 @@ def sync_mof_markets(create_missing: bool = False) -> dict[str, int]:
     return {"fetched": len(mof_items), "linked": linked, "created": created}
 
 
+SEAFOOD_ALIASES: dict[str, str] = {
+    "참굴": "굴",
+    "석화": "굴",
+    "넙치": "광어",
+    "조피볼락": "우럭",
+    "살오징어": "오징어",
+    "갑오징어": "오징어",
+    "붉은대게": "홍게",
+    "대방어": "방어",
+}
+
+
 def _normalize_seafood_name(raw_name: str) -> str:
     name = (raw_name or "").strip()
-    for suffix in ("(생물)", "(선어)", "(활어)", "(냉동)", "류"):
-        if name.endswith(suffix) and len(name) > len(suffix) + 1:
-            name = name[: -len(suffix)].strip()
+    name = re.sub(r"\s*\([^)]*\)\s*$", "", name).strip()
+    if name.endswith("류") and len(name) > 1:
+        name = name[:-1].strip()
+    name = SEAFOOD_ALIASES.get(name, name)
     return name[:60]
 
 
@@ -532,6 +546,27 @@ def sync_at_auctions(
         "raw_rows": raw_rows,
         "upserted": upserted,
     }
+
+
+def sync_recent_public_data_safe(days: int = 2) -> dict[str, Any]:
+    """Best-effort recent sync for web-triggered refresh when DATA_GO_KR_API_KEY is configured."""
+    if not os.environ.get("DATA_GO_KR_API_KEY", "").strip():
+        return {"enabled": False, "reason": "DATA_GO_KR_API_KEY not set"}
+
+    result: dict[str, Any] = {"enabled": True, "mof": None, "at": None, "errors": []}
+    try:
+        sync_mof_markets(create_missing=False)
+        result["mof"] = sync_mof_auctions(days=days, max_pages=1)
+    except Exception as exc:
+        result["errors"].append(f"mof: {exc}")
+
+    try:
+        sync_at_markets()
+        result["at"] = sync_at_auctions(days=days, max_pages=1, max_markets=5)
+    except Exception as exc:
+        result["errors"].append(f"at: {exc}")
+
+    return result
 
 
 def check_at_api_status() -> dict[str, dict[str, Any]]:

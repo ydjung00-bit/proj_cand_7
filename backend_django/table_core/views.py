@@ -37,6 +37,7 @@ from table_core.services.predictor import (
     resolve_latest_auction_date,
     run_forecast_pipeline,
 )
+from table_core.services.public_data_sync import sync_recent_public_data_safe
 
 _SEED_LOCK = threading.Lock()
 
@@ -538,6 +539,205 @@ def llm_recipe_view(request):
     return Response(recipe_payload, status=status.HTTP_200_OK)
 
 
+@api_view(["GET"])
+def forecast_price_trends(request):
+    """Return 30-day actual daily price trend + 7-day DL predicted price curve for a market & item."""
+    ensure_agrisea_ready()
+
+    category_param = (request.query_params.get("category") or "SEAFOOD").strip().upper()
+    if category_param not in (CategoryType.SEAFOOD, CategoryType.VEGETABLE, CategoryType.FRUIT):
+        category_param = CategoryType.SEAFOOD
+
+    market_id = _parse_int(request.query_params.get("market_id"))
+    if market_id:
+        market = Market.objects.filter(id=market_id).first()
+    else:
+        allowed_types = (
+            [MarketType.SEAFOOD, MarketType.ALL]
+            if category_param == CategoryType.SEAFOOD
+            else [MarketType.AGRI, MarketType.ALL]
+        )
+        market = Market.objects.filter(market_type__in=allowed_types).order_by("id").first()
+
+    if not market:
+        return Response({"detail": "시장을 찾을 수 없습니다."}, status=status.HTTP_404_NOT_FOUND)
+
+    days = min(max(_parse_int(request.query_params.get("days"), 30) or 30, 7), 45)
+    resolved_date = resolve_latest_auction_date()
+
+    d0_preds = list(
+        SeasonalPrediction.objects.filter(
+            market_id=market.id,
+            category_type=category_param,
+            day_offset=0,
+        ).order_by("-surge_ratio")
+    )
+    if not d0_preds:
+        d0_preds = list(
+            SeasonalPrediction.objects.filter(
+                market_id=market.id,
+                day_offset=0,
+            ).order_by("-surge_ratio")
+        )
+        if d0_preds:
+            category_param = d0_preds[0].category_type
+
+    requested_item = (request.query_params.get("item_name") or "").strip()
+    selected_pred = next((p for p in d0_preds if p.item_name == requested_item), None)
+    if not selected_pred and d0_preds:
+        selected_pred = d0_preds[0]
+
+    selected_item = selected_pred.item_name if selected_pred else requested_item
+    if not selected_item:
+        return Response({"detail": "품목 데이터가 없습니다."}, status=status.HTTP_404_NOT_FOUND)
+
+    # Available items comparison list
+    future_by_item: dict[str, list[SeasonalPrediction]] = {}
+    for fp in SeasonalPrediction.objects.filter(
+        market_id=market.id,
+        category_type=category_param,
+        day_offset__gte=1,
+    ).order_by("day_offset"):
+        future_by_item.setdefault(fp.item_name, []).append(fp)
+
+    available_items = []
+    for p in d0_preds:
+        f_list = future_by_item.get(p.item_name, [])
+        f_prices = [round(float(fp.predicted_price_per_kg)) for fp in f_list] or [
+            round(float(p.predicted_price_per_kg))
+        ]
+        today_p = round(float(p.predicted_price_per_kg))
+        avg_30_p = round(float(p.avg_30d_price_per_kg))
+        diff_pct = round(((today_p - avg_30_p) / avg_30_p) * 100, 1) if avg_30_p > 0 else 0.0
+        available_items.append(
+            {
+                "item_name": p.item_name,
+                "today_price": today_p,
+                "avg_30d_price": avg_30_p,
+                "price_change_pct": diff_pct,
+                "forecast_7d_min_price": min(f_prices),
+                "forecast_7d_max_price": max(f_prices),
+                "surge_ratio": round(float(p.surge_ratio), 1),
+                "seasonal_status": p.seasonal_status,
+                "price_trend": p.price_trend,
+            }
+        )
+
+    # 30-day (or `days`) actual history
+    hist_start = resolved_date - timedelta(days=days - 1)
+    hist_records = list(
+        AuctionRecord.objects.filter(
+            market_id=market.id,
+            category_type=category_param,
+            item_name=selected_item,
+            auction_date__gte=hist_start,
+            auction_date__lte=resolved_date,
+        )
+        .values("auction_date", "volume_kg", "avg_price_per_kg")
+        .order_by("auction_date")
+    )
+
+    daily_hist: dict[date, list[float]] = {}
+    for rec in hist_records:
+        d = rec["auction_date"]
+        acc = daily_hist.setdefault(d, [0.0, 0.0])
+        vol = float(rec["volume_kg"])
+        acc[0] += vol
+        acc[1] += vol * float(rec["avg_price_per_kg"])
+
+    avg_30d_price = round(float(selected_pred.avg_30d_price_per_kg)) if selected_pred else 0
+    daily_series: list[dict] = []
+    prev_price: Optional[int] = None
+
+    for d in sorted(daily_hist.keys()):
+        vol_sum, price_weighted = daily_hist[d]
+        price_val = round(price_weighted / vol_sum) if vol_sum > 0 else 0
+        chg_pct = (
+            round(((price_val - prev_price) / prev_price) * 100, 2)
+            if prev_price and prev_price > 0
+            else 0.0
+        )
+        prev_price = price_val
+        offset = (d - resolved_date).days
+        daily_series.append(
+            {
+                "date": d.isoformat(),
+                "label": f"{d.month}/{d.day}({WEEKDAY_KO[d.weekday()]})" if offset != 0 else "오늘",
+                "day_offset": offset,
+                "actual_price": price_val,
+                "predicted_price": price_val if offset == 0 else None,
+                "avg_30d_price": avg_30d_price,
+                "volume_kg": round(vol_sum, 1),
+                "daily_change_pct": chg_pct,
+                "is_forecast": False,
+            }
+        )
+
+    # D+1 ~ D+7 DL predictions
+    future_preds = future_by_item.get(selected_item, [])
+    for fp in future_preds:
+        pred_p = round(float(fp.predicted_price_per_kg))
+        chg_pct = (
+            round(((pred_p - prev_price) / prev_price) * 100, 2)
+            if prev_price and prev_price > 0
+            else 0.0
+        )
+        prev_price = pred_p
+        d = fp.target_date
+        daily_series.append(
+            {
+                "date": d.isoformat(),
+                "label": f"D+{fp.day_offset}({WEEKDAY_KO[d.weekday()]})",
+                "day_offset": fp.day_offset,
+                "actual_price": None,
+                "predicted_price": pred_p,
+                "avg_30d_price": avg_30d_price,
+                "volume_kg": round(float(fp.predicted_volume_kg), 1),
+                "daily_change_pct": chg_pct,
+                "is_forecast": True,
+            }
+        )
+
+    hist_prices = [pt["actual_price"] for pt in daily_series if not pt["is_forecast"] and pt["actual_price"]]
+    min_30d = min(hist_prices) if hist_prices else 0
+    max_30d = max(hist_prices) if hist_prices else 0
+    volatility_pct = round(((max_30d - min_30d) / avg_30d_price) * 100, 1) if avg_30d_price > 0 else 0.0
+
+    forecast_pts = [pt for pt in daily_series if pt["is_forecast"] and pt["predicted_price"]]
+    min_fc = min(forecast_pts, key=lambda x: x["predicted_price"]) if forecast_pts else None
+    max_fc = max(forecast_pts, key=lambda x: x["predicted_price"]) if forecast_pts else None
+
+    return Response(
+        {
+            "market": {
+                "market_id": market.id,
+                "name": market.name,
+                "short_name": market.short_name,
+                "region": market.region,
+            },
+            "category": category_param,
+            "selected_item": selected_item,
+            "days": days,
+            "latest_date": resolved_date.isoformat(),
+            "available_items": available_items,
+            "daily_series": daily_series,
+            "summary": {
+                "today_price": round(float(selected_pred.predicted_price_per_kg)) if selected_pred else (hist_prices[-1] if hist_prices else 0),
+                "avg_30d_price": avg_30d_price,
+                "min_30d_price": min_30d,
+                "max_30d_price": max_30d,
+                "volatility_pct": volatility_pct,
+                "forecast_min_price": min_fc["predicted_price"] if min_fc else 0,
+                "forecast_min_date": min_fc["date"] if min_fc else None,
+                "forecast_max_price": max_fc["predicted_price"] if max_fc else 0,
+                "forecast_max_date": max_fc["date"] if max_fc else None,
+                "optimal_buy_comment": selected_pred.optimal_buy_comment if selected_pred else "",
+                "model_name": selected_pred.model_name if selected_pred else "MLPRegressor(64,32)-TimeSeries",
+            },
+        }
+    )
+
+
 @api_view(["POST"])
 def batch_run_detection(request):
     ensure_agrisea_ready()
@@ -552,6 +752,10 @@ def batch_run_detection(request):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+    sync_info = None
+    if request.query_params.get("sync", "true").lower() != "false":
+        sync_info = sync_recent_public_data_safe(days=2)
+
     summary = run_forecast_pipeline(target_date=parsed_date)
     d0_qs = SeasonalPrediction.objects.filter(day_offset=0)
     peak_cnt = d0_qs.filter(seasonal_status=STATUS_PEAK).count()
@@ -560,6 +764,7 @@ def batch_run_detection(request):
     return Response(
         {
             **summary,
+            "public_sync": sync_info,
             "run_at": timezone.localtime().isoformat(timespec="seconds"),
             "markets_processed": Market.objects.count(),
             "items_evaluated": summary["series_processed"],

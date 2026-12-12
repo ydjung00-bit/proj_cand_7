@@ -94,3 +94,12 @@ export function generateLlmRecipe({
 export function triggerBatchDetection() {
   return request("/api/batch/run-detection", { method: "POST" });
 }
+
+export function fetchPriceTrends(marketId, category = "SEAFOOD", itemName = null, days = 30) {
+  const params = new URLSearchParams();
+  if (marketId) params.set("market_id", String(marketId));
+  if (category) params.set("category", category);
+  if (itemName) params.set("item_name", String(itemName));
+  if (days) params.set("days", String(days));
+  return request(`/api/forecast/price-trends?${params.toString()}`);
+}

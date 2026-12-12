@@ -15,12 +15,16 @@ import ForecastChartCard from "./components/ForecastChartCard";
 import LlmRecipeCard from "./components/LlmRecipeCard";
 import MarketMap from "./components/MarketMap";
 import Navbar from "./components/Navbar";
+import PriceTrendPage from "./components/PriceTrendPage";
 import ReservationModal from "./components/ReservationModal";
 import RestaurantList from "./components/RestaurantList";
 import SeasonalBriefingCard from "./components/SeasonalBriefingCard";
 import SeasonalRankingList from "./components/SeasonalRankingList";
 
 export default function App() {
+  const [activeView, setActiveView] = useState(() =>
+    window.location.hash === "#price-trends" ? "price-trends" : "dashboard"
+  );
   const [activeCategory, setActiveCategory] = useState("SEAFOOD");
   const [markets, setMarkets] = useState([]);
   const [selectedMarketId, setSelectedMarketId] = useState(null);
@@ -449,6 +453,28 @@ export default function App() {
     setRecenterTick((t) => t + 1);
   }, []);
 
+  const openPriceTrends = useCallback(() => {
+    window.location.hash = "price-trends";
+    setActiveView("price-trends");
+  }, []);
+
+  const closePriceTrends = useCallback(() => {
+    if (window.location.hash === "#price-trends") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    setActiveView("dashboard");
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActiveView(
+        window.location.hash === "#price-trends" ? "price-trends" : "dashboard"
+      );
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
   const activeMarket =
     markets.find((m) => m.market_id === selectedMarketId) ||
     seasonalData?.market ||
@@ -464,8 +490,25 @@ export default function App() {
         isBatchRunning={isBatchRunning}
         lastBatchInfo={lastBatchInfo}
         activeCategory={activeCategory}
+        activeView={activeView}
+        onTogglePriceTrends={() =>
+          activeView === "price-trends" ? closePriceTrends() : openPriceTrends()
+        }
       />
 
+      {activeView === "price-trends" ? (
+        <PriceTrendPage
+          markets={markets}
+          selectedMarketId={selectedMarketId}
+          onSelectMarket={handleSelectMarket}
+          activeCategory={activeCategory}
+          onSelectCategory={handleSelectCategory}
+          selectedItem={selectedItem}
+          onSelectItem={handleSelectItem}
+          onBack={closePriceTrends}
+        />
+      ) : (
+        <>
       <CategoryTab
         activeCategory={activeCategory}
         onSelectCategory={handleSelectCategory}
@@ -513,6 +556,7 @@ export default function App() {
             forecastData={forecastData}
             loading={loadingForecast}
             activeCategory={activeCategory}
+            onOpenPriceTrends={openPriceTrends}
           />
 
           <SeasonalRankingList
@@ -581,6 +625,8 @@ export default function App() {
         onClose={handleCloseReserve}
         activeCategory={activeCategory}
       />
+        </>
+      )}
     </div>
   );
 }
