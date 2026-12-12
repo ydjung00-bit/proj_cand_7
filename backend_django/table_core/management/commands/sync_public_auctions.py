@@ -31,8 +31,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "--max-pages",
             type=int,
-            default=3,
-            help="일자별 최대 조회 페이지 수 (페이지당 500건, 기본: 3)",
+            default=60,
+            help="일자별 최대 조회 페이지 수 (페이지당 100건, 기본: 60)",
         )
         parser.add_argument(
             "--create-markets",
@@ -89,7 +89,7 @@ class Command(BaseCommand):
         at_sale_stats = sync_at_auctions(
             days=options["days"],
             base_date=base_dt,
-            max_pages=options["max_pages"],
+            max_pages=min(options["max_pages"], 3),
         )
         self.stdout.write(
             self.style.SUCCESS(

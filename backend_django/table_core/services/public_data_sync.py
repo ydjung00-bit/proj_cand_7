@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 import logging
+import math
 import os
 import re
 from statistics import median
@@ -259,13 +261,12 @@ def _normalize_seafood_name(raw_name: str) -> str:
 def fetch_mof_sales_for_date(
     target_date: date,
     num_of_rows: int = 100,
-    max_pages: int = 10,
+    max_pages: int = 60,
 ) -> list[dict[str, Any]]:
-    """Fetch consignment sales records from MOF select0040List for a single date."""
+    """Fetch consignment sales records from MOF select0040List for a single date (parallelized)."""
     base_dt = target_date.strftime("%Y%m%d")
-    collected: list[dict[str, Any]] = []
 
-    for page_no in range(1, max_pages + 1):
+    def _fetch_page(page_no: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         payload = _mof_get(
             MOF_SALE_URL,
             {"pageNo": page_no, "numOfRows": num_of_rows, "baseDt": base_dt},
@@ -273,19 +274,34 @@ def fetch_mof_sales_for_date(
         header = payload.get("header") or {}
         code = header.get("resultCode")
         if code == "03":
-            break
+            return header, []
         if code != "00":
             raise RuntimeError(
                 f"해수부 위탁판매 현황 API 오류 ({base_dt}): {code} - {header.get('resultMsg')}"
             )
         items = (payload.get("body") or {}).get("item") or []
         batch = items if isinstance(items, list) else [items]
-        if not batch:
-            break
-        collected.extend(batch)
-        total_count = int(header.get("totalCount") or 0)
-        if page_no * num_of_rows >= total_count:
-            break
+        return header, batch
+
+    header1, batch1 = _fetch_page(1)
+    if not batch1:
+        return []
+
+    collected: list[dict[str, Any]] = list(batch1)
+    total_count = int(header1.get("totalCount") or 0)
+    last_page = min(max_pages, math.ceil(total_count / num_of_rows))
+    if last_page <= 1:
+        return collected
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {pool.submit(_fetch_page, p): p for p in range(2, last_page + 1)}
+        page_results: dict[int, list[dict[str, Any]]] = {}
+        for fut in as_completed(futures):
+            p = futures[fut]
+            _, batch = fut.result()
+            page_results[p] = batch
+        for p in sorted(page_results.keys()):
+            collected.extend(page_results[p])
 
     return collected
 
@@ -390,7 +406,7 @@ def filter_outliers(
 def sync_mof_auctions(
     days: int = 3,
     base_date: Optional[date] = None,
-    max_pages: int = 5,
+    max_pages: int = 60,
 ) -> dict[str, int]:
     """Sync MOF Suhyup consignment sales into AuctionRecord for matched markets."""
     anchor = base_date or date.today()
@@ -660,7 +676,7 @@ def sync_recent_public_data_safe(days: int = 2) -> dict[str, Any]:
     result: dict[str, Any] = {"enabled": True, "mof": None, "at": None, "errors": []}
     try:
         sync_mof_markets(create_missing=False)
-        result["mof"] = sync_mof_auctions(days=days, max_pages=1)
+        result["mof"] = sync_mof_auctions(days=days, max_pages=60)
     except Exception as exc:
         result["errors"].append(f"mof: {exc}")
 

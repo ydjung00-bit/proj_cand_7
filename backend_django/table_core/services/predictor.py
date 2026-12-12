@@ -309,17 +309,19 @@ def run_forecast_pipeline(
     peak_d0_count = 0
 
     for (market_id, cat, item_name), grp in series_groups.items():
-        today_row = grp[grp["auction_date"] == resolved_date]
-        if today_row.empty:
+        grp_upto = grp[grp["auction_date"] <= resolved_date]
+        if grp_upto.empty:
             continue
+        today_row = grp_upto.tail(1)
+        series_date = today_row["auction_date"].iloc[-1]
 
         series_count += 1
-        hist_30_cut = resolved_date - timedelta(days=30)
-        history_30 = grp[
-            (grp["auction_date"] < resolved_date) & (grp["auction_date"] >= hist_30_cut)
+        hist_30_cut = series_date - timedelta(days=30)
+        history_30 = grp_upto[
+            (grp_upto["auction_date"] < series_date) & (grp_upto["auction_date"] >= hist_30_cut)
         ]
         if history_30.empty:
-            history_30 = grp[grp["auction_date"] < resolved_date]
+            history_30 = grp_upto[grp_upto["auction_date"] < series_date]
         if history_30.empty:
             history_30 = today_row
 
@@ -347,7 +349,7 @@ def run_forecast_pipeline(
         future_rows: list[dict] = [
             {
                 "day_offset": 0,
-                "target_date": resolved_date,
+                "target_date": series_date,
                 "predicted_volume_kg": round(today_vol, 1),
                 "predicted_price_per_kg": round(today_price, -1),
                 "surge_ratio": today_surge,
@@ -358,7 +360,7 @@ def run_forecast_pipeline(
         ]
 
         for step in range(1, 8):
-            f_date = resolved_date + timedelta(days=step)
+            f_date = series_date + timedelta(days=step)
             wd = f_date.weekday()
             sin_wd = math.sin(2.0 * math.pi * wd / 7.0)
             cos_wd = math.cos(2.0 * math.pi * wd / 7.0)
