@@ -1,13 +1,32 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 
 async function request(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const url = `${API_BASE}${path}`;
+  const fetchOpts = {
     headers: {
       "Content-Type": "application/json",
       ...(options.headers || {}),
     },
     ...options,
-  });
+  };
+
+  let res;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      res = await fetch(url, fetchOpts);
+      if (res.status >= 502 && res.status <= 504 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      break;
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      throw err;
+    }
+  }
 
   if (!res.ok) {
     let detail = `요청 실패 (${res.status})`;

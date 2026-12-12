@@ -48,8 +48,11 @@ _logger = logging.getLogger(__name__)
 
 
 def _trigger_daily_auto_sync_async() -> None:
-    """When running on a new day with DATA_GO_KR_API_KEY configured, sync today's data in background."""
+    """When running locally on a new day with DATA_GO_KR_API_KEY, sync today's data in background."""
     global _LAST_AUTO_SYNC_DATE
+    # Render free tier has 512MB RAM and 1 worker; avoid OOM/502 during user web requests.
+    if os.environ.get("RENDER") or os.environ.get("AUTO_SYNC_ON_REQUEST", "").lower() == "false":
+        return
     if not os.environ.get("DATA_GO_KR_API_KEY", "").strip():
         return
     today = date.today()
