@@ -137,6 +137,7 @@ def _build_7d_forecast_payload(
             item_name=item_name,
             auction_date__gte=hist_start,
             auction_date__lt=resolved_date,
+            is_outlier=False,
         )
         .values("auction_date", "volume_kg", "avg_price_per_kg")
         .order_by("auction_date")
@@ -253,7 +254,8 @@ def health_check(request):
             "framework": "Django + Django REST Framework",
             "dl_engine": "scikit-learn MLPRegressor(64,32) Time-Series",
             "markets": Market.objects.count(),
-            "auction_records": AuctionRecord.objects.count(),
+            "auction_records": AuctionRecord.objects.filter(is_outlier=False).count(),
+            "auction_outliers_isolated": AuctionRecord.objects.filter(is_outlier=True).count(),
             "seasonal_predictions": SeasonalPrediction.objects.count(),
             "farm_directs": FarmDirect.objects.count(),
             "local_places": LocalPlace.objects.count(),
@@ -360,6 +362,7 @@ def seasonal_dashboard(request):
             category_type=active_cat,
             auction_date__gte=hist_start,
             auction_date__lte=resolved_date,
+            is_outlier=False,
         )
         .values("item_name", "auction_date", "volume_kg", "avg_price_per_kg")
         .order_by("auction_date")
@@ -666,6 +669,7 @@ def forecast_price_trends(request):
             item_name=selected_item,
             auction_date__gte=hist_start,
             auction_date__lte=resolved_date,
+            is_outlier=False,
         )
         .values("auction_date", "volume_kg", "avg_price_per_kg")
         .order_by("auction_date")

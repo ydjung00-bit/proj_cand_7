@@ -71,6 +71,7 @@ class AuctionRecord(models.Model):
     volume_kg = models.FloatField("출하량 (kg)")
     avg_price_per_kg = models.FloatField("kg당 평균 경락가 (원)")
     auction_date = models.DateField("경매일자", db_index=True)
+    is_outlier = models.BooleanField("이상치 격리 여부", default=False, db_index=True)
 
     class Meta:
         verbose_name = "경매 출하 시계열"

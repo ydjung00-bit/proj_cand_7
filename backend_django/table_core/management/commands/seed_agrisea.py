@@ -1205,9 +1205,15 @@ class Command(BaseCommand):
             action="store_true",
             help="기존 도매시장/경매/예측/농가/상가 데이터를 초기화하고 재시딩합니다.",
         )
+        parser.add_argument(
+            "--masters-only",
+            action="store_true",
+            help="도매시장/농가/상가 마스터 데이터만 적재하고 시드 경매 데이터는 생성하지 않습니다.",
+        )
 
     def handle(self, *args, **options):
         force = options["force"]
+        masters_only = options["masters_only"]
         User = get_user_model()
         today_dt = date.today()
 
@@ -1249,8 +1255,8 @@ class Command(BaseCommand):
         target_ids = {m["id"] for m in MARKETS_DATA}
         missing_ids = target_ids - existing_ids
 
-        if not force and not missing_ids and AuctionRecord.objects.exists():
-            if not SeasonalPrediction.objects.exists():
+        if not force and not missing_ids and (masters_only or AuctionRecord.objects.exists()):
+            if not masters_only and not SeasonalPrediction.objects.exists():
                 summary = run_forecast_pipeline(target_date=today_dt)
                 self.stdout.write(self.style.SUCCESS(summary["message"]))
             else:
@@ -1492,7 +1498,17 @@ class Command(BaseCommand):
                             )
                         )
 
-                AuctionRecord.objects.bulk_create(auction_rows, batch_size=1000)
+                if not masters_only:
+                    AuctionRecord.objects.bulk_create(auction_rows, batch_size=1000)
+
+        if masters_only:
+            self.stdout.write(
+                self.style.SUCCESS(
+                    f"✅ AgriSea Table 마스터 시딩 완료! 시장 {Market.objects.count()}곳 · "
+                    f"농어가 {FarmDirect.objects.count()}곳 · 상가 {LocalPlace.objects.count()}곳"
+                )
+            )
+            return
 
         summary = run_forecast_pipeline(target_date=today_dt)
 

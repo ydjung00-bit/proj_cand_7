@@ -221,9 +221,9 @@ def resolve_latest_auction_date(target_date: Optional[date] = None) -> date:
     if target_date is not None:
         return target_date
     today = date.today()
-    if AuctionRecord.objects.filter(auction_date=today).exists():
+    if AuctionRecord.objects.filter(auction_date=today, is_outlier=False).exists():
         return today
-    latest = AuctionRecord.objects.aggregate(max_d=Max("auction_date"))["max_d"]
+    latest = AuctionRecord.objects.filter(is_outlier=False).aggregate(max_d=Max("auction_date"))["max_d"]
     return latest or today
 
 
@@ -243,6 +243,7 @@ def run_forecast_pipeline(
     qs = AuctionRecord.objects.filter(
         auction_date__gte=window_start,
         auction_date__lte=resolved_date,
+        is_outlier=False,
     ).values(
         "market_id",
         "category_type",

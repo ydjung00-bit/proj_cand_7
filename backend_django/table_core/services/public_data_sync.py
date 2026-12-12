@@ -351,22 +351,46 @@ def _row_item_key(row: dict[str, Any]) -> str:
     ).strip()
 
 
+def _load_db_prices_by_item() -> dict[str, list[float]]:
+    """Load existing non-outlier AuctionRecord prices grouped by normalized item_name."""
+    prices: dict[str, list[float]] = defaultdict(list)
+    for item_name, price in AuctionRecord.objects.filter(
+        is_outlier=False, avg_price_per_kg__gt=0
+    ).values_list("item_name", "avg_price_per_kg"):
+        if item_name:
+            prices[item_name].append(float(price))
+    return prices
+
+
 def filter_outliers(
     rows: list[dict[str, Any]],
     low: float = OUTLIER_LOW_RATIO,
     high: float = OUTLIER_HIGH_RATIO,
     min_samples: int = MIN_OUTLIER_SAMPLE_COUNT,
+    db_prices: Optional[dict[str, list[float]]] = None,
+    include_db: bool = True,
 ) -> list[dict[str, Any]]:
-    """Filter per-item unit price outliers outside [median * low, median * high] when >= min_samples."""
-    prices: dict[str, list[float]] = defaultdict(list)
+    """Filter per-item unit price outliers outside [median * low, median * high] using DB + batch history."""
+    batch_prices: dict[str, list[float]] = defaultdict(list)
     for r in rows:
         p = unit_price(r)
         r["단가_원perkg"] = p
-        item_key = _row_item_key(r)
-        if p is not None and p > 0 and item_key:
-            prices[item_key].append(p)
+        raw_key = _row_item_key(r)
+        norm_key = _normalize_seafood_name(raw_key) or raw_key
+        if p is not None and p > 0 and norm_key:
+            batch_prices[norm_key].append(p)
 
-    med = {k: median(v) for k, v in prices.items() if len(v) >= min_samples}
+    base_db = (
+        db_prices
+        if db_prices is not None
+        else (_load_db_prices_by_item() if include_db else {})
+    )
+
+    med: dict[str, float] = {}
+    for norm_key, b_vals in batch_prices.items():
+        combined = list(base_db.get(norm_key, ())) + b_vals
+        if len(combined) >= min_samples:
+            med[norm_key] = median(combined)
 
     kept: list[dict[str, Any]] = []
     outliers: list[tuple[dict[str, Any], float]] = []
@@ -375,8 +399,9 @@ def filter_outliers(
         p = r.get("단가_원perkg")
         if p is None or p <= 0:
             continue
-        item_key = _row_item_key(r)
-        m = med.get(item_key)
+        raw_key = _row_item_key(r)
+        norm_key = _normalize_seafood_name(raw_key) or raw_key
+        m = med.get(norm_key)
         if m is not None and not (m * low <= p <= m * high):
             outliers.append((r, m))
             continue
@@ -385,15 +410,15 @@ def filter_outliers(
     if outliers:
         samples = []
         for r, m in outliers[:5]:
-            dt = r.get("위판일자") or r.get("csmtDe") or "-"
-            coop = r.get("조합명") or r.get("mxtrNm") or "-"
+            dt = r.get("위판일자") or r.get("csmtDe") or r.get("trd_clcln_ymd") or "-"
+            coop = r.get("조합명") or r.get("mxtrNm") or r.get("whsl_mrkt_nm") or "-"
             mkt = r.get("위판장명") or r.get("csmtmktNm") or "-"
             item_nm = _row_item_key(r) or "-"
             samples.append(
                 f"{dt} · {coop} · {mkt} · {item_nm} · {round(r['단가_원perkg']):,}원/kg (중앙값 {round(m):,}원)"
             )
         logger.warning(
-            "해수부 위판 이상치 %d건 제외 (기준: 중앙값×%.2f~%.2f): %s",
+            "위판·정산 이상치 %d건 제외 (기준: 중앙값×%.2f~%.2f): %s",
             len(outliers),
             low,
             high,
@@ -403,17 +428,110 @@ def filter_outliers(
     return kept
 
 
+def flag_db_outliers(
+    low: float = OUTLIER_LOW_RATIO,
+    high: float = OUTLIER_HIGH_RATIO,
+    min_samples: int = MIN_OUTLIER_SAMPLE_COUNT,
+) -> dict[str, Any]:
+    """Post-sync full-DB outlier check: converge until 0 remaining outliers (recoverable, not deleted)."""
+    total_isolated_run = 0
+    total_recovered_run = 0
+    checked_count = 0
+    isolated_examples: list[tuple[str, str, str, float, float]] = []
+
+    for _ in range(3):
+        records = list(
+            AuctionRecord.objects.values(
+                "id",
+                "item_name",
+                "avg_price_per_kg",
+                "is_outlier",
+                "auction_date",
+                "market__short_name",
+            )
+        )
+        checked_count = len(records)
+        prices_by_item: dict[str, list[float]] = defaultdict(list)
+        for rec in records:
+            p = float(rec["avg_price_per_kg"] or 0.0)
+            if p > 0 and rec["item_name"] and not rec["is_outlier"]:
+                prices_by_item[rec["item_name"]].append(p)
+
+        med = {k: median(v) for k, v in prices_by_item.items() if len(v) >= min_samples}
+
+        to_isolate: list[int] = []
+        to_recover: list[int] = []
+
+        for rec in records:
+            p = float(rec["avg_price_per_kg"] or 0.0)
+            item_name = rec["item_name"]
+            m = med.get(item_name)
+            is_bad = p <= 0 or (m is not None and not (m * low <= p <= m * high))
+            if is_bad:
+                if not rec["is_outlier"]:
+                    to_isolate.append(rec["id"])
+                    if m is not None:
+                        isolated_examples.append(
+                            (
+                                item_name,
+                                rec["market__short_name"] or "-",
+                                str(rec["auction_date"]),
+                                p,
+                                m,
+                            )
+                        )
+            elif rec["is_outlier"]:
+                to_recover.append(rec["id"])
+
+        if not to_isolate and not to_recover:
+            break
+
+        with transaction.atomic():
+            if to_isolate:
+                AuctionRecord.objects.filter(id__in=to_isolate).update(is_outlier=True)
+            if to_recover:
+                AuctionRecord.objects.filter(id__in=to_recover).update(is_outlier=False)
+
+        total_isolated_run += len(to_isolate)
+        total_recovered_run += len(to_recover)
+
+    total_isolated = AuctionRecord.objects.filter(is_outlier=True).count()
+    top_examples = [
+        f"{item} · {mkt} · {dt} · {round(p):,}원/kg (중앙값 {round(m):,}원)"
+        for item, mkt, dt, p, m in isolated_examples[:8]
+    ]
+    if total_isolated_run or total_recovered_run:
+        logger.warning(
+            "적재 후 후처리 이상치 점검: 전체 %d건 중 신규 격리 %d건 / 복구 %d건 (누적 격리 %d건) | 사례: %s",
+            checked_count,
+            total_isolated_run,
+            total_recovered_run,
+            total_isolated,
+            " | ".join(top_examples[:5]),
+        )
+
+    return {
+        "checked": checked_count,
+        "newly_isolated": total_isolated_run,
+        "recovered": total_recovered_run,
+        "total_isolated": total_isolated,
+        "top_examples": top_examples,
+    }
+
+
 def sync_mof_auctions(
     days: int = 3,
     base_date: Optional[date] = None,
     max_pages: int = 60,
-) -> dict[str, int]:
+    run_post_filter: bool = True,
+) -> dict[str, Any]:
     """Sync MOF Suhyup consignment sales into AuctionRecord for matched markets."""
     anchor = base_date or date.today()
     markets = list(
         Market.objects.filter(market_type__in=[MarketType.SEAFOOD, MarketType.ALL])
     )
     by_code = {m.external_code: m for m in markets if m.external_code}
+    db_prices = _load_db_prices_by_item()
 
     raw_rows = 0
     outliers_excluded = 0
@@ -424,7 +542,7 @@ def sync_mof_auctions(
         target_dt = anchor - timedelta(days=offset)
         items = fetch_mof_sales_for_date(target_dt, max_pages=max_pages)
         raw_rows += len(items)
-        clean_items = filter_outliers(items)
+        clean_items = filter_outliers(items, db_prices=db_prices)
         outliers_excluded += len(items) - len(clean_items)
 
         grouped: dict[tuple[int, str, date, str], list[float]] = defaultdict(
@@ -480,16 +598,20 @@ def sync_mof_auctions(
                     defaults={
                         "volume_kg": round(total_wt, 2),
                         "avg_price_per_kg": avg_price,
+                        "is_outlier": False,
                     },
                 )
+                db_prices[item_name].append(avg_price)
                 upserted += 1
 
+    post_filter = flag_db_outliers() if run_post_filter else None
     return {
         "days": days,
         "raw_rows": raw_rows,
         "outliers_excluded": outliers_excluded,
         "matched_rows": matched_rows,
         "upserted": upserted,
+        "post_filter": post_filter,
     }
 
 
@@ -600,7 +722,9 @@ def sync_at_auctions(
         markets = markets[:max_markets]
 
     raw_rows = 0
+    outliers_excluded = 0
     upserted = 0
+    db_prices = _load_db_prices_by_item()
 
     for market in markets:
         for offset in range(days):
@@ -612,7 +736,8 @@ def sync_at_auctions(
             kg_items = [
                 it for it in items if str(it.get("unit_nm") or "").strip().lower() == "kg"
             ]
-            clean_items = filter_outliers(kg_items)
+            clean_items = filter_outliers(kg_items, db_prices=db_prices)
+            outliers_excluded += len(kg_items) - len(clean_items)
 
             grouped: dict[tuple[str, str, date, str], list[float]] = defaultdict(
                 lambda: [0.0, 0.0]
@@ -656,15 +781,20 @@ def sync_at_auctions(
                         defaults={
                             "volume_kg": round(total_wt, 2),
                             "avg_price_per_kg": round(total_amt / total_wt, 2),
+                            "is_outlier": False,
                         },
                     )
+                    db_prices[item_name].append(round(total_amt / total_wt, 2))
                     upserted += 1
 
+    post_filter = flag_db_outliers()
     return {
         "markets": len(markets),
         "days": days,
         "raw_rows": raw_rows,
+        "outliers_excluded": outliers_excluded,
         "upserted": upserted,
+        "post_filter": post_filter,
     }
 
 

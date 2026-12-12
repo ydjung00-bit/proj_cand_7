@@ -3,11 +3,20 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from table_core.models import AuctionRecord, CategoryType, Market, MarketType
+from table_core.models import (
+    AuctionRecord,
+    CategoryType,
+    Market,
+    MarketType,
+    SeasonalPrediction,
+)
+from table_core.services.origin_matcher import trace_top_origin
+from table_core.services.predictor import run_forecast_pipeline
 from table_core.services.public_data_sync import (
     OUTLIER_HIGH_RATIO,
     OUTLIER_LOW_RATIO,
     filter_outliers,
+    flag_db_outliers,
     sync_mof_auctions,
     unit_price,
 )
@@ -268,3 +277,87 @@ class MofUnitPriceAndOutlierTests(TestCase):
         )
         self.assertEqual(rec.volume_kg, 262255.0)
         self.assertEqual(round(rec.avg_price_per_kg), 8053)
+
+
+class PostFilterAndIsolationTests(TestCase):
+    def setUp(self):
+        self.market = Market.objects.create(
+            id=101,
+            name="테스트수협위판장",
+            short_name="테스트수협(경남)",
+            market_type=MarketType.SEAFOOD,
+            region="경남",
+            address="경남 테스트",
+            lat=35.0,
+            lon=128.0,
+        )
+
+    def test_filter_outliers_uses_db_history_plus_incoming_batch(self):
+        # 4 normal DB records (~10,000원/kg) -> below 5 alone, reaches 5 with 2 incoming rows
+        for idx in range(4):
+            AuctionRecord.objects.create(
+                market=self.market,
+                category_type=CategoryType.SEAFOOD,
+                item_name="굴",
+                origin_region="경남 통영",
+                volume_kg=1000.0,
+                avg_price_per_kg=10000.0,
+                auction_date=date(2026, 12, idx + 1),
+            )
+        incoming = [
+            {
+                "csmtDe": "20261205",
+                "mprcStdCodeNm": "굴(참굴)",
+                "csmtWt": "100",
+                "csmtAmount": "950000",  # 9,500원/kg -> pass
+            },
+            {
+                "csmtDe": "20261205",
+                "mprcStdCodeNm": "굴(참굴)",
+                "csmtWt": "100",
+                "csmtAmount": "25000",  # 250원/kg -> outlier against DB+batch median (10,000)
+            },
+        ]
+        filtered = filter_outliers(incoming)
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(round(filtered[0]["단가_원perkg"]), 9500)
+
+    def test_flag_db_outliers_isolates_and_excludes_from_predictor_and_origin(self):
+        for idx in range(5):
+            AuctionRecord.objects.create(
+                market=self.market,
+                category_type=CategoryType.SEAFOOD,
+                item_name="방어",
+                origin_region="제주 모슬포",
+                volume_kg=500.0,
+                avg_price_per_kg=18000.0,
+                auction_date=date(2026, 12, idx + 1),
+            )
+        bad_row = AuctionRecord.objects.create(
+            market=self.market,
+            category_type=CategoryType.SEAFOOD,
+            item_name="방어",
+            origin_region="이상치산지",
+            volume_kg=99999.0,
+            avg_price_per_kg=500.0,  # < 18,000 * 0.2 (3,600)
+            auction_date=date(2026, 12, 5),
+        )
+
+        with self.assertLogs("table_core.services.public_data_sync", level="WARNING"):
+            post = flag_db_outliers()
+
+        self.assertEqual(post["newly_isolated"], 1)
+        self.assertEqual(post["total_isolated"], 1)
+        bad_row.refresh_from_db()
+        self.assertTrue(bad_row.is_outlier)
+
+        # Excluded from origin matcher & predictor (99,999kg bad origin must NOT win)
+        origin_res = trace_top_origin("방어", category_type=CategoryType.SEAFOOD)
+        self.assertEqual(origin_res["top_origin"], "제주 모슬포")
+
+        run_forecast_pipeline()
+        d0 = SeasonalPrediction.objects.get(
+            market=self.market, item_name="방어", day_offset=0
+        )
+        self.assertEqual(d0.predicted_volume_kg, 500.0)
+        self.assertEqual(d0.predicted_price_per_kg, 18000.0)

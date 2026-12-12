@@ -94,9 +94,18 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 f"  -> {at_sale_stats['markets']}개 시장 · {at_sale_stats['days']}일치 원본 {at_sale_stats['raw_rows']}건 "
+                f"(이상치 {at_sale_stats.get('outliers_excluded', 0)}건 제외) "
                 f"-> AuctionRecord {at_sale_stats['upserted']}건 적재 완료"
             )
         )
+        post = at_sale_stats.get("post_filter") or sale_stats.get("post_filter")
+        if post:
+            self.stdout.write(
+                self.style.SUCCESS(
+                    f"🛡️ [후처리] 전체 {post['checked']}건 점검 · 신규 격리 {post['newly_isolated']}건 · "
+                    f"복구 {post['recovered']}건 (누적 격리 {post['total_isolated']}건)"
+                )
+            )
 
         if options["retrain"]:
             self.stdout.write("🤖 딥러닝 7일 예측 배치 재실행 중...")

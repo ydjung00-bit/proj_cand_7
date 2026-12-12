@@ -37,6 +37,7 @@ def trace_top_origin(
     qs = AuctionRecord.objects.filter(
         item_name=clean_item,
         auction_date=resolved_date,
+        is_outlier=False,
     ).exclude(origin_region="")
     if category_type and category_type.upper() != "ALL":
         qs = qs.filter(category_type=category_type.upper())
@@ -48,9 +49,9 @@ def trace_top_origin(
     )
 
     if not rows:
-        fallback_qs = AuctionRecord.objects.filter(item_name=clean_item).exclude(
-            origin_region=""
-        )
+        fallback_qs = AuctionRecord.objects.filter(
+            item_name=clean_item, is_outlier=False
+        ).exclude(origin_region="")
         if category_type and category_type.upper() != "ALL":
             fallback_qs = fallback_qs.filter(category_type=category_type.upper())
         rows = list(
