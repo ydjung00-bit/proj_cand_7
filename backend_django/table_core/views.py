@@ -84,8 +84,11 @@ def ensure_agrisea_ready() -> None:
         return
     with _SEED_LOCK:
         if not Market.objects.exists():
-            call_command("seed_agrisea")
-        elif not SeasonalPrediction.objects.exists():
+            if os.environ.get("DATABASE_URL", "").strip() or os.environ.get("DATA_GO_KR_API_KEY", "").strip():
+                call_command("seed_agrisea", "--masters-only")
+            else:
+                call_command("seed_agrisea")
+        elif not SeasonalPrediction.objects.exists() and AuctionRecord.objects.filter(is_outlier=False).exists():
             run_forecast_pipeline()
     _trigger_daily_auto_sync_async()
 
