@@ -1273,7 +1273,7 @@ class Command(BaseCommand):
                 Market.objects.all().delete()
                 seed_market_ids = target_ids
             else:
-                seed_market_ids = missing_ids if missing_ids else target_ids
+                seed_market_ids = missing_ids
 
             if seed_market_ids:
                 Market.objects.bulk_create(
