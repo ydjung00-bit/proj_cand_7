@@ -8,6 +8,7 @@ import math
 import os
 import re
 from statistics import median
+import time
 from typing import Any, Optional
 
 import requests
@@ -129,15 +130,25 @@ def _extract_region(addr: str) -> str:
     return "기타"
 
 
-def _mof_get(url: str, params: dict[str, Any], timeout: int = 20) -> dict[str, Any]:
+def _safe_get_json(url: str, query: dict[str, Any], timeout: int = 25, retries: int = 3) -> dict[str, Any]:
+    """Perform GET with retries and raise sanitized errors (never leaking serviceKey in logs)."""
+    last_err = ""
+    for attempt in range(retries):
+        try:
+            resp = requests.get(url, params=query, timeout=timeout)
+            resp.raise_for_status()
+            return resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            last_err = re.sub(r"serviceKey=[^&\s]+", "serviceKey=***", str(exc))
+            if attempt + 1 < retries:
+                time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(f"공공데이터 API 호출 실패 ({url}): {last_err}")
+
+
+def _mof_get(url: str, params: dict[str, Any], timeout: int = 25) -> dict[str, Any]:
     key = get_data_go_kr_key()
     query = {"serviceKey": key, "type": "json", **params}
-    resp = requests.get(url, params=query, timeout=timeout)
-    resp.raise_for_status()
-    try:
-        data = resp.json()
-    except ValueError as exc:
-        raise RuntimeError(f"해수부 API 비JSON 응답: {resp.text[:250]}") from exc
+    data = _safe_get_json(url, query, timeout=timeout)
     if "responseJson" not in data:
         raise RuntimeError(f"해수부 API 예외 응답: {str(data)[:250]}")
     return data["responseJson"]
@@ -615,15 +626,10 @@ def sync_mof_auctions(
     }
 
 
-def _at_get(url: str, params: dict[str, Any], timeout: int = 20) -> dict[str, Any]:
+def _at_get(url: str, params: dict[str, Any], timeout: int = 25) -> dict[str, Any]:
     key = get_data_go_kr_key()
     query = {"serviceKey": key, "returnType": "json", **params}
-    resp = requests.get(url, params=query, timeout=timeout)
-    resp.raise_for_status()
-    try:
-        data = resp.json()
-    except ValueError as exc:
-        raise RuntimeError(f"aT API 비JSON 응답: {resp.text[:250]}") from exc
+    data = _safe_get_json(url, query, timeout=timeout)
     if "response" not in data:
         raise RuntimeError(f"aT API 예외 응답: {str(data)[:250]}")
     return data["response"]
