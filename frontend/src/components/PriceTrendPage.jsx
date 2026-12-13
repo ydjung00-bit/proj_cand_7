@@ -330,11 +330,28 @@ export default function PriceTrendPage({
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-extrabold text-slate-900">
-                {data?.market?.short_name || "-"} · {theme.emoji} {data?.selected_item || "-"} 일일 경락가 변동 추이
+                {data?.market?.short_name || "-"} · {theme.emoji} {data?.selected_item || "-"} 일일 경락가 · 출하량 변동 추이
               </h3>
               <p className="text-xs text-slate-500">
-                실선(주황): 과거 {days}일 실측 경락가 · 점선(남색): 향후 {days}일 AI 예측 단가 · 회색 점선: 30일 평균가
+                실선(주황): 과거 {days}일 실측 경락가 · 점선(남색): 향후 {days}일 AI 예측 단가 · 영역(청록): 출하량 (kg) · 회색 점선: 30일 평균가
               </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600">
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="h-2.5 w-2.5 rounded-sm"
+                  style={{ backgroundColor: theme.hex.primary }}
+                />
+                출하량 (kg)
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-0.5 w-3.5 bg-amber-500" />
+                실측 경락가
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-0.5 w-3.5 border-t-2 border-dashed border-indigo-600" />
+                AI 예측 단가
+              </span>
             </div>
           </div>
 
@@ -343,16 +360,17 @@ export default function PriceTrendPage({
           ) : (
             <div className="h-80 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={series} margin={{ top: 10, right: 16, left: 4, bottom: 4 }}>
+                <ComposedChart data={series} margin={{ top: 10, right: 12, left: 0, bottom: 4 }}>
                   <defs>
-                    <linearGradient id="priceAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.25} />
-                      <stop offset="95%" stopColor="#f59e0b" stopOpacity={0.02} />
+                    <linearGradient id="trendVolAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor={theme.hex.primary} stopOpacity={0.34} />
+                      <stop offset="95%" stopColor={theme.hex.primary} stopOpacity={0.04} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                   {series.length > 0 && (
                     <ReferenceArea
+                      yAxisId="price"
                       x1={forecastStartLabel}
                       x2={forecastEndLabel}
                       fill="#6366f1"
@@ -365,28 +383,57 @@ export default function PriceTrendPage({
                     minTickGap={18}
                   />
                   <YAxis
-                    tick={{ fontSize: 11, fill: "#64748b" }}
-                    tickFormatter={(v) => `${Math.round(v).toLocaleString()}`}
-                    width={64}
+                    yAxisId="vol"
+                    tick={{ fontSize: 10, fill: "#64748b" }}
+                    tickLine={false}
+                    axisLine={false}
+                    width={46}
+                    tickFormatter={(v) =>
+                      v >= 1000 ? `${(v / 1000).toFixed(0)}t` : `${Math.round(v)}`
+                    }
+                  />
+                  <YAxis
+                    yAxisId="price"
+                    orientation="right"
+                    tick={{ fontSize: 10, fill: "#d97706" }}
+                    tickLine={false}
+                    axisLine={false}
+                    width={56}
+                    tickFormatter={(v) =>
+                      v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`
+                    }
                   />
                   <Tooltip content={<PriceTrendTooltip />} />
                   {summary.avg_30d_price > 0 && (
                     <ReferenceLine
+                      yAxisId="price"
                       y={summary.avg_30d_price}
                       stroke="#94a3b8"
                       strokeDasharray="4 4"
                     />
                   )}
                   <Area
+                    yAxisId="vol"
+                    type="monotone"
+                    dataKey="volume_kg"
+                    stroke={theme.hex.primary}
+                    strokeWidth={2}
+                    fill="url(#trendVolAreaGrad)"
+                    connectNulls
+                    name="출하량 (kg)"
+                  />
+                  <Line
+                    yAxisId="price"
                     type="monotone"
                     dataKey="actual_price"
                     stroke="#f59e0b"
                     strokeWidth={2.5}
-                    fill="url(#priceAreaGrad)"
+                    dot={{ r: 2.5, fill: "#f59e0b" }}
                     connectNulls={false}
                     name="실측 경락가"
                   />
                   <Line
+                    yAxisId="price"
                     type="monotone"
                     dataKey="predicted_price"
                     stroke="#4f46e5"
