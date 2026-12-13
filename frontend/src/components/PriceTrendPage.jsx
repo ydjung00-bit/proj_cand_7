@@ -185,7 +185,7 @@ export default function PriceTrendPage({
                 딥러닝 출하단기예측 · 일일 가격변동 추이
               </h2>
               <p className="text-xs text-slate-500">
-                최근 {days}일 실측 경락가와 향후 7일 AI(MLPRegressor) 예측 단가를 일별로 비교합니다.
+                기준일 중심 전·후 {days}일(±{days}일) 실측 경락가와 AI(MLPRegressor) 예측 단가를 비교합니다.
               </p>
             </div>
           </div>
@@ -255,7 +255,7 @@ export default function PriceTrendPage({
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  {d}일
+                  ±{d}일
                 </button>
               ))}
             </div>
@@ -298,7 +298,7 @@ export default function PriceTrendPage({
 
           <div className="rounded-2xl border border-cyan-200 bg-cyan-50/40 p-4 shadow-sm">
             <div className="flex items-center justify-between text-xs font-semibold text-cyan-800">
-              <span>DL 7일 예측 최저가</span>
+              <span>DL 향후 {days}일 예측 최저가</span>
               <TrendingDown className="h-4 w-4 text-cyan-600" />
             </div>
             <div className="mt-1.5 text-2xl font-black text-cyan-900">
@@ -333,7 +333,7 @@ export default function PriceTrendPage({
                 {data?.market?.short_name || "-"} · {theme.emoji} {data?.selected_item || "-"} 일일 경락가 변동 추이
               </h3>
               <p className="text-xs text-slate-500">
-                실선(주황): 실측 경락가 · 점선(남색): AI 7일 예측 단가 · 회색 점선: 30일 평균가
+                실선(주황): 과거 {days}일 실측 경락가 · 점선(남색): 향후 {days}일 AI 예측 단가 · 회색 점선: 30일 평균가
               </p>
             </div>
           </div>

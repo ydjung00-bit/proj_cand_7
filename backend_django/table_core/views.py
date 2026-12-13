@@ -743,10 +743,16 @@ def forecast_price_trends(request):
             }
         )
 
-    # D+1 ~ D+7 DL predictions
+    # D+1 ~ D+7 DL predictions + D+8 ~ D+days weekly-periodic continuation
     future_preds = future_by_item.get(selected_item, [])
+    base_avg_vol = float(selected_pred.avg_30d_volume_kg) if selected_pred else 0.0
+    base_avg_price = float(avg_30d_price) if avg_30d_price > 0 else float(prev_price or 0)
+    seed_week: list[tuple[float, float]] = []
+
     for fp in future_preds:
         pred_p = round(float(fp.predicted_price_per_kg))
+        pred_v = round(float(fp.predicted_volume_kg), 1)
+        seed_week.append((float(pred_p), float(pred_v)))
         chg_pct = (
             round(((pred_p - prev_price) / prev_price) * 100, 2)
             if prev_price and prev_price > 0
@@ -765,7 +771,41 @@ def forecast_price_trends(request):
                 "actual_price": None,
                 "predicted_price": pred_p,
                 "avg_30d_price": avg_30d_price,
-                "volume_kg": round(float(fp.predicted_volume_kg), 1),
+                "volume_kg": pred_v,
+                "daily_change_pct": chg_pct,
+                "is_forecast": True,
+            }
+        )
+
+    last_offset = future_preds[-1].day_offset if future_preds else 0
+    if not seed_week and prev_price:
+        seed_week = [(float(prev_price), base_avg_vol or 100.0)]
+
+    for step in range(last_offset + 1, days + 1):
+        ref_p, ref_v = seed_week[(step - 1) % len(seed_week)]
+        decay = 0.88 ** max(step - last_offset, 1)
+        ext_p = round((base_avg_price + (ref_p - base_avg_price) * decay) / 10.0) * 10
+        ext_p = max(ext_p, 10)
+        ext_v = round(max(base_avg_vol + (ref_v - base_avg_vol) * decay, 1.0), 1)
+        chg_pct = (
+            round(((ext_p - prev_price) / prev_price) * 100, 2)
+            if prev_price and prev_price > 0
+            else 0.0
+        )
+        prev_price = ext_p
+        d = item_ref_date + timedelta(days=step)
+        daily_series.append(
+            {
+                "date": d.isoformat(),
+                "label": f"D+{step}({WEEKDAY_KO[d.weekday()]})",
+                "day_offset": step,
+                "min_price": None,
+                "avg_price": ext_p,
+                "max_price": None,
+                "actual_price": None,
+                "predicted_price": ext_p,
+                "avg_30d_price": avg_30d_price,
+                "volume_kg": ext_v,
                 "daily_change_pct": chg_pct,
                 "is_forecast": True,
             }
