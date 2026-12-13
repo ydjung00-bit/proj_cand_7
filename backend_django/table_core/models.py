@@ -34,6 +34,15 @@ class Market(models.Model):
     data_source = models.CharField(
         "데이터 출처", max_length=30, blank=True, default="SEED", db_index=True
     )
+    tide_station_code = models.CharField(
+        "조위관측소 코드", max_length=20, blank=True, default="", db_index=True
+    )
+    tide_station_name = models.CharField(
+        "조위관측소명", max_length=60, blank=True, default=""
+    )
+    tide_station_distance_km = models.FloatField(
+        "관측소 거리 (km)", null=True, blank=True
+    )
 
     class Meta:
         verbose_name = "도매시장 / 위판장"
@@ -266,3 +275,23 @@ class PairingRecipeLog(models.Model):
 
     def __str__(self) -> str:
         return f"[{self.get_style_display()}] {self.title}"
+
+
+class SeaTemperatureRecord(models.Model):
+    station_code = models.CharField("조위관측소 코드", max_length=20, db_index=True)
+    station_name = models.CharField("조위관측소명", max_length=60, blank=True, default="")
+    obs_date = models.DateField("관측일자", db_index=True)
+    avg_temp_c = models.FloatField("일평균 수온 (℃)")
+    is_missing = models.BooleanField("결측 보간 여부", default=False, db_index=True)
+    consecutive_missing_days = models.PositiveSmallIntegerField("연속 결측 일수", default=0)
+    sample_count = models.PositiveIntegerField("원본 관측 건수", default=0)
+
+    class Meta:
+        verbose_name = "연안 해수온 일별 관측"
+        verbose_name_plural = "7. 연안 해수온 일별 관측 데이터"
+        ordering = ["station_code", "obs_date"]
+        unique_together = [("station_code", "obs_date")]
+
+    def __str__(self) -> str:
+        flag = " [결측]" if self.is_missing else ""
+        return f"{self.station_name or self.station_code} {self.obs_date}: {self.avg_temp_c:.1f}℃{flag}"

@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 import math
+import os
 import time
 from typing import Optional
 
@@ -11,6 +12,8 @@ from django.db.models import Max
 from table_core.models import (
     AuctionRecord,
     CategoryType,
+    Market,
+    SeaTemperatureRecord,
     SeasonalPrediction,
 )
 
@@ -32,6 +35,108 @@ STATUS_ENDING = "끝물/감소"
 PRICE_GOOD = "단가안정(가성비최고)"
 PRICE_HIGH = "단가상승"
 PRICE_NORMAL = "보통"
+
+USE_SEA_TEMP_FEATURES = os.getenv("USE_SEA_TEMP_FEATURES", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+SEA_TEMP_RAPID_CHANGE_THRESHOLD = 2.0
+
+
+def compute_sea_temp_features_for_date(
+    temp_by_date: dict[date, tuple[float, bool]],
+    target_date: date,
+    rapid_threshold: float = SEA_TEMP_RAPID_CHANGE_THRESHOLD,
+) -> dict[str, float]:
+    """Compute daily sea-temp level, Δ1/Δ3/Δ7, rapid flag, anomaly, lags, and missing flag."""
+    if not temp_by_date or target_date not in temp_by_date:
+        return {
+            "temp_avg": 0.0,
+            "temp_d1": 0.0,
+            "temp_d3": 0.0,
+            "temp_d7": 0.0,
+            "temp_rapid_flag": 0.0,
+            "temp_anomaly": 0.0,
+            "temp_d3_lag1": 0.0,
+            "temp_d3_lag2": 0.0,
+            "temp_missing_flag": 1.0,
+        }
+
+    t0, miss0 = temp_by_date[target_date]
+
+    def _val(offset: int) -> Optional[float]:
+        rec = temp_by_date.get(target_date - timedelta(days=offset))
+        return rec[0] if rec is not None else None
+
+    t1 = _val(1)
+    t2 = _val(2)
+    t3 = _val(3)
+    t4 = _val(4)
+    t5 = _val(5)
+    t7 = _val(7)
+
+    d1 = round(t0 - t1, 3) if t1 is not None else 0.0
+    d3 = round(t0 - t3, 3) if t3 is not None else 0.0
+    d7 = round(t0 - t7, 3) if t7 is not None else 0.0
+    rapid_flag = 1.0 if abs(d3) >= rapid_threshold else 0.0
+    d3_lag1 = round(t1 - t4, 3) if (t1 is not None and t4 is not None) else 0.0
+    d3_lag2 = round(t2 - t5, 3) if (t2 is not None and t5 is not None) else 0.0
+
+    # Normal-year deviation: compare against same calendar window ~1 year ago (within ±7 days)
+    prev_year_center = target_date - timedelta(days=365)
+    hist_vals = [
+        val
+        for obs_d, (val, _) in temp_by_date.items()
+        if abs((obs_d - prev_year_center).days) <= 7
+    ]
+    if not hist_vals:
+        hist_vals = [
+            val
+            for obs_d, (val, _) in temp_by_date.items()
+            if obs_d <= target_date - timedelta(days=300)
+        ]
+    anomaly = round(t0 - (sum(hist_vals) / len(hist_vals)), 3) if hist_vals else 0.0
+
+    return {
+        "temp_avg": round(t0, 3),
+        "temp_d1": d1,
+        "temp_d3": d3,
+        "temp_d7": d7,
+        "temp_rapid_flag": rapid_flag,
+        "temp_anomaly": anomaly,
+        "temp_d3_lag1": d3_lag1,
+        "temp_d3_lag2": d3_lag2,
+        "temp_missing_flag": 1.0 if miss0 else 0.0,
+    }
+
+
+def sea_temp_feature_vector(feats: dict[str, float]) -> list[float]:
+    return [
+        feats["temp_avg"],
+        feats["temp_d1"],
+        feats["temp_d3"],
+        feats["temp_d7"],
+        feats["temp_rapid_flag"],
+        feats["temp_anomaly"],
+        feats["temp_d3_lag1"],
+        feats["temp_d3_lag2"],
+        feats["temp_missing_flag"],
+    ]
+
+
+def _load_sea_temp_lookup() -> tuple[dict[int, str], dict[str, dict[date, tuple[float, bool]]]]:
+    market_station_map = {
+        m_id: (code or "")
+        for m_id, code in Market.objects.values_list("id", "tide_station_code")
+    }
+    station_temps: dict[str, dict[date, tuple[float, bool]]] = {}
+    for code, obs_d, temp_c, is_miss in SeaTemperatureRecord.objects.values_list(
+        "station_code", "obs_date", "avg_temp_c", "is_missing"
+    ):
+        station_temps.setdefault(code, {})[obs_d] = (float(temp_c), bool(is_miss))
+    return market_station_map, station_temps
 
 WEEKDAY_KO = ["월", "화", "수", "목", "금", "토", "일"]
 
@@ -73,6 +178,8 @@ def _build_optimal_buy_comment(
     top_origin: str,
     future_points: list[dict],
     avg_30d_price: float,
+    sea_temp_info: Optional[dict[str, float]] = None,
+    is_mapped_station: bool = False,
 ) -> str:
     if not future_points:
         return f"{item_name}의 향후 7일 시계열 예측 데이터를 집계 중입니다."
@@ -99,24 +206,38 @@ def _build_optimal_buy_comment(
             if drop_pct >= 5
             else "최상의 신선도와 가성비가 유지될"
         )
-        return (
+        base_comment = (
             f"딥러닝(MLP) 예측 결과 {when_label} {origin_prefix}{item_name} 출하량이 평월 대비 {peak_surge}%로 "
             f"정점을 찍고 {drop_msg} 전망입니다. 이번 주~주말 산지직송 구매 및 현장 방문 최적기입니다."
         )
-    if peak_surge >= 150:
-        return (
+    elif peak_surge >= 150:
+        base_comment = (
             f"향후 7일간 {origin_prefix}{item_name} 출하량이 점진적으로 늘어나 {day_off}일 후({wd}요일) "
             f"평월 대비 {peak_surge}% 수준에 도달하며 본격 제철 소비 적기에 진입합니다."
         )
-    if peak_surge < 60:
-        return (
+    elif peak_surge < 60:
+        base_comment = (
             f"향후 7일 {origin_prefix}{item_name} 물량은 마무리(끝물) 추세로 감소가 예상되어 "
             f"선별 직배송 또는 대체 제철 품목 구매를 권장합니다."
         )
-    return (
-        f"향후 7일간 {origin_prefix}{item_name} 출하량({peak_surge}%)과 도매 시세가 안정적으로 유지되어 "
-        f"언제든 합리적인 가격에 이용하기 좋습니다."
-    )
+    else:
+        base_comment = (
+            f"향후 7일간 {origin_prefix}{item_name} 출하량({peak_surge}%)과 도매 시세가 안정적으로 유지되어 "
+            f"언제든 합리적인 가격에 이용하기 좋습니다."
+        )
+
+    if (
+        is_mapped_station
+        and sea_temp_info is not None
+        and sea_temp_info.get("temp_rapid_flag", 0.0) >= 1.0
+    ):
+        d3 = sea_temp_info.get("temp_d3", 0.0)
+        direction = "상승" if d3 > 0 else "하락"
+        base_comment += (
+            f" 인근 해수온이 3일간 {abs(d3):.1f}℃ {direction}해 출하량 변동이 예상됩니다."
+        )
+
+    return base_comment
 
 
 class _NumpyLinearTimeSeriesFallback:
@@ -137,12 +258,20 @@ class _NumpyLinearTimeSeriesFallback:
         return Xb @ self.weights
 
 
-def _train_neural_forecasters(series_groups: dict):
+def _train_neural_forecasters(
+    series_groups: dict,
+    market_station_map: Optional[dict[int, str]] = None,
+    station_temps: Optional[dict[str, dict[date, tuple[float, bool]]]] = None,
+    use_sea_temp: Optional[bool] = None,
+):
     """
     Train global Multi-Layer Perceptron (MLPRegressor) models on normalized
     time-series lags across all wholesale market/item series to forecast next-step
     volume multiplier and price multiplier cleanly in <1s.
     """
+    include_sea_temp = USE_SEA_TEMP_FEATURES if use_sea_temp is None else use_sea_temp
+    m_map = market_station_map or {}
+    s_temps = station_temps or {}
     X_rows = []
     y_vol = []
     y_price = []
@@ -157,6 +286,8 @@ def _train_neural_forecasters(series_groups: dict):
         base_v = max(float(np.mean(vols[:-1])), 1.0)
         base_p = max(float(np.mean(prices[:-1])), 1.0)
         cat_num = _cat_to_num(cat)
+        st_code = m_map.get(market_id, "")
+        temp_dict = s_temps.get(st_code, {}) if st_code else {}
 
         for idx in range(7, len(vols)):
             v1 = vols[idx - 1] / base_v
@@ -170,9 +301,12 @@ def _train_neural_forecasters(series_groups: dict):
             sin_wd = math.sin(2.0 * math.pi * wd / 7.0)
             cos_wd = math.cos(2.0 * math.pi * wd / 7.0)
 
-            X_rows.append(
-                [v1, v2, v3, v7, roll7, mom3, p1, sin_wd, cos_wd, cat_num]
-            )
+            row_feats = [v1, v2, v3, v7, roll7, mom3, p1, sin_wd, cos_wd, cat_num]
+            if include_sea_temp:
+                st_feats = compute_sea_temp_features_for_date(temp_dict, dates[idx])
+                row_feats.extend(sea_temp_feature_vector(st_feats))
+
+            X_rows.append(row_feats)
             y_vol.append(min(5.0, max(0.15, vols[idx] / base_v)))
             y_price.append(min(2.2, max(0.45, prices[idx] / base_p)))
 
@@ -230,6 +364,7 @@ def resolve_latest_auction_date(target_date: Optional[date] = None) -> date:
 def run_forecast_pipeline(
     target_date: Optional[date] = None,
     market_ids: Optional[list[int]] = None,
+    use_sea_temp: Optional[bool] = None,
 ) -> dict:
     """
     [Deep Learning Pipeline]
@@ -303,7 +438,16 @@ def run_forecast_pipeline(
         for key, grp in daily_df.groupby(["market_id", "category_type", "item_name"])
     }
 
-    scaler, vol_model, price_model, model_name = _train_neural_forecasters(series_groups)
+    include_sea_temp = USE_SEA_TEMP_FEATURES if use_sea_temp is None else use_sea_temp
+    market_station_map, station_temps = (
+        _load_sea_temp_lookup() if include_sea_temp else ({}, {})
+    )
+    scaler, vol_model, price_model, model_name = _train_neural_forecasters(
+        series_groups,
+        market_station_map=market_station_map,
+        station_temps=station_temps,
+        use_sea_temp=include_sea_temp,
+    )
 
     predictions_to_create: list[SeasonalPrediction] = []
     series_count = 0
@@ -360,6 +504,15 @@ def run_forecast_pipeline(
             }
         ]
 
+        st_code = market_station_map.get(market_id, "")
+        is_mapped_station = bool(st_code)
+        temp_dict = station_temps.get(st_code, {}) if st_code else {}
+        d0_sea_feats = (
+            compute_sea_temp_features_for_date(temp_dict, series_date)
+            if include_sea_temp
+            else None
+        )
+
         for step in range(1, 8):
             f_date = series_date + timedelta(days=step)
             wd = f_date.weekday()
@@ -374,10 +527,16 @@ def run_forecast_pipeline(
             mom3 = v1 - float(np.mean(vols_buf[-4:-1] if len(vols_buf) >= 4 else vols_buf[-3:])) / avg_30_vol
             p1 = prices_buf[-1] / avg_30_price
 
-            feat = np.array(
-                [[v1, v2, v3, v7, roll7, mom3, p1, sin_wd, cos_wd, cat_num]],
-                dtype=float,
-            )
+            row_feats = [v1, v2, v3, v7, roll7, mom3, p1, sin_wd, cos_wd, cat_num]
+            if include_sea_temp:
+                st_feats = (
+                    compute_sea_temp_features_for_date(temp_dict, f_date)
+                    if f_date in temp_dict
+                    else d0_sea_feats
+                )
+                row_feats.extend(sea_temp_feature_vector(st_feats))
+
+            feat = np.array([row_feats], dtype=float)
             if vol_model is not None:
                 feat_in = scaler.transform(feat) if scaler is not None else feat
                 nn_v_mult = float(vol_model.predict(feat_in)[0])
@@ -438,6 +597,8 @@ def run_forecast_pipeline(
             top_origin=top_orig,
             future_points=future_rows,
             avg_30d_price=avg_30_price,
+            sea_temp_info=d0_sea_feats,
+            is_mapped_station=is_mapped_station,
         )
 
         for pt in future_rows:

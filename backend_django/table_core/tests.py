@@ -11,7 +11,15 @@ from table_core.models import (
     SeasonalPrediction,
 )
 from table_core.services.origin_matcher import trace_top_origin
-from table_core.services.predictor import run_forecast_pipeline
+from table_core.services.predictor import (
+    _build_optimal_buy_comment,
+    compute_sea_temp_features_for_date,
+    run_forecast_pipeline,
+)
+from table_core.services.sea_temp_sync import (
+    fill_missing_sea_temp_series,
+    map_markets_to_tide_stations,
+)
 from table_core.services.public_data_sync import (
     OUTLIER_HIGH_RATIO,
     OUTLIER_LOW_RATIO,
@@ -361,3 +369,116 @@ class PostFilterAndIsolationTests(TestCase):
         )
         self.assertEqual(d0.predicted_volume_kg, 500.0)
         self.assertEqual(d0.predicted_price_per_kg, 18000.0)
+
+
+class SeaTemperatureFeatureTests(TestCase):
+    def test_station_mapping_within_30km_and_unmapped_over_30km(self):
+        coastal = Market.objects.create(
+            id=201,
+            name="통영수협위판장_테스트",
+            short_name="통영_테스트",
+            market_type=MarketType.SEAFOOD,
+            region="경남",
+            address="경남 통영시",
+            lat=34.8414,
+            lon=128.4256,
+        )
+        inland = Market.objects.create(
+            id=202,
+            name="대전도매시장_테스트",
+            short_name="대전_테스트",
+            market_type=MarketType.AGRI,
+            region="대전",
+            address="대전 대덕구",
+            lat=36.3504,
+            lon=127.3845,
+        )
+        res = map_markets_to_tide_stations(max_distance_km=30.0)
+        self.assertEqual(res["mapped_count"], 1)
+        self.assertEqual(res["unmapped_count"], 1)
+
+        coastal.refresh_from_db()
+        inland.refresh_from_db()
+        self.assertEqual(coastal.tide_station_code, "DT_0014")
+        self.assertLessEqual(coastal.tide_station_distance_km, 30.0)
+        self.assertEqual(inland.tide_station_code, "")
+        self.assertGreater(inland.tide_station_distance_km, 30.0)
+
+    def test_missing_day_forward_fill_and_three_day_missing_flag(self):
+        observed = {
+            date(2026, 12, 1): (15.0, 300),
+            # 12-02 missing (1 day) -> forward fill 15.0, is_missing=False
+            date(2026, 12, 3): (14.6, 300),
+            # 12-04..12-07 missing (4 days) -> 12-06, 12-07 flagged is_missing=True
+        }
+        rows = fill_missing_sea_temp_series(
+            observed, date(2026, 12, 1), date(2026, 12, 7)
+        )
+        self.assertEqual(len(rows), 7)
+        self.assertEqual(rows[1]["avg_temp_c"], 15.0)
+        self.assertFalse(rows[1]["is_missing"])
+        self.assertEqual(rows[1]["consecutive_missing_days"], 1)
+
+        self.assertEqual(rows[4]["avg_temp_c"], 14.6)
+        self.assertFalse(rows[4]["is_missing"])  # 2nd consecutive missing day
+        self.assertTrue(rows[5]["is_missing"])  # 3rd consecutive missing day
+        self.assertEqual(rows[5]["consecutive_missing_days"], 3)
+        self.assertTrue(rows[6]["is_missing"])  # 4th consecutive missing day
+
+    def test_sea_temp_delta_rapid_flag_lags_anomaly_and_missing(self):
+        temp_by_date = {
+            date(2025, 12, 10): (14.5, False),
+            date(2026, 12, 3): (16.0, False),
+            date(2026, 12, 5): (15.8, False),
+            date(2026, 12, 6): (15.5, False),
+            date(2026, 12, 7): (15.2, False),
+            date(2026, 12, 8): (15.0, False),
+            date(2026, 12, 9): (14.2, False),
+            date(2026, 12, 10): (12.9, False),  # d3 = 12.9 - 15.2 = -2.3
+        }
+        feats = compute_sea_temp_features_for_date(temp_by_date, date(2026, 12, 10))
+        self.assertEqual(feats["temp_avg"], 12.9)
+        self.assertAlmostEqual(feats["temp_d1"], -1.3, places=2)
+        self.assertAlmostEqual(feats["temp_d3"], -2.3, places=2)
+        self.assertAlmostEqual(feats["temp_d7"], -3.1, places=2)
+        self.assertEqual(feats["temp_rapid_flag"], 1.0)
+        self.assertAlmostEqual(feats["temp_anomaly"], -1.6, places=2)
+        self.assertAlmostEqual(feats["temp_d3_lag1"], -1.3, places=2)  # 14.2 - 15.5
+        self.assertAlmostEqual(feats["temp_d3_lag2"], -0.8, places=2)  # 15.0 - 15.8
+        self.assertEqual(feats["temp_missing_flag"], 0.0)
+
+        missing_feats = compute_sea_temp_features_for_date({}, date(2026, 12, 10))
+        self.assertEqual(missing_feats["temp_avg"], 0.0)
+        self.assertEqual(missing_feats["temp_rapid_flag"], 0.0)
+        self.assertEqual(missing_feats["temp_missing_flag"], 1.0)
+
+    def test_briefing_comment_rapid_change_only_for_mapped_markets(self):
+        pts = [
+            {
+                "day_offset": 1,
+                "target_date": date(2026, 12, 11),
+                "predicted_volume_kg": 1000.0,
+                "predicted_price_per_kg": 8000.0,
+                "surge_ratio": 180.0,
+            }
+        ]
+        sea_info = {"temp_rapid_flag": 1.0, "temp_d3": -2.3}
+        mapped_msg = _build_optimal_buy_comment(
+            item_name="굴",
+            top_origin="경남 통영",
+            future_points=pts,
+            avg_30d_price=8200.0,
+            sea_temp_info=sea_info,
+            is_mapped_station=True,
+        )
+        self.assertIn("인근 해수온이 3일간 2.3℃ 하락해 출하량 변동이 예상됩니다.", mapped_msg)
+
+        unmapped_msg = _build_optimal_buy_comment(
+            item_name="굴",
+            top_origin="경남 통영",
+            future_points=pts,
+            avg_30d_price=8200.0,
+            sea_temp_info=sea_info,
+            is_mapped_station=False,
+        )
+        self.assertNotIn("인근 해수온", unmapped_msg)

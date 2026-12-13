@@ -131,15 +131,25 @@ def _build_7d_forecast_payload(
     avg_30d_vol: float,
     avg_30d_price: float,
 ) -> dict:
-    # 1) Recent 7 actual days (strictly before resolved_date)
-    hist_start = resolved_date - timedelta(days=7)
+    # 1) Load Today (D+0) + Future DL Forecasts (D+1..D+7) first so anchor_date matches series_date
+    pred_rows = list(
+        SeasonalPrediction.objects.filter(
+            market_id=market.id,
+            category_type=active_cat,
+            item_name=item_name,
+        ).order_by("day_offset")
+    )
+    anchor_date = pred_rows[0].target_date if pred_rows else resolved_date
+
+    # 2) Recent 7 actual days (D-7 .. D-1 relative to anchor_date)
+    hist_start = anchor_date - timedelta(days=7)
     hist_records = list(
         AuctionRecord.objects.filter(
             market_id=market.id,
             category_type=active_cat,
             item_name=item_name,
             auction_date__gte=hist_start,
-            auction_date__lt=resolved_date,
+            auction_date__lt=anchor_date,
             is_outlier=False,
         )
         .values("auction_date", "volume_kg", "avg_price_per_kg")
@@ -155,38 +165,47 @@ def _build_7d_forecast_payload(
         acc[1] += vol * float(rec["avg_price_per_kg"])
 
     points: list[dict] = []
-    for d in sorted(daily_hist.keys()):
-        vol_sum, price_weighted = daily_hist[d]
-        avg_p = (price_weighted / vol_sum) if vol_sum > 0 else avg_30d_price
-        day_diff = (d - resolved_date).days
-        surge = round((vol_sum / max(avg_30d_vol, 1.0)) * 100.0, 1)
-        st, pt = classify_seasonal_status(surge, avg_p, avg_30d_price)
+    for day_diff in range(-7, 0):
+        d = anchor_date + timedelta(days=day_diff)
         wd = WEEKDAY_KO[d.weekday()]
-        points.append(
-            {
-                "day_offset": day_diff,
-                "label": f"{d.month}/{d.day}({wd})",
-                "short_label": f"D{day_diff}",
-                "date": d.isoformat(),
-                "is_forecast": False,
-                "predicted_volume_kg": round(vol_sum, 1),
-                "volume_kg": round(vol_sum, 1),
-                "predicted_price_per_kg": round(avg_p, -1),
-                "price_per_kg": round(avg_p, -1),
-                "surge_ratio": surge,
-                "seasonal_status": st,
-                "price_trend": pt,
-            }
-        )
-
-    # 2) Today (D+0) + Future DL Forecasts (D+1..D+7)
-    pred_rows = list(
-        SeasonalPrediction.objects.filter(
-            market_id=market.id,
-            category_type=active_cat,
-            item_name=item_name,
-        ).order_by("day_offset")
-    )
+        if d in daily_hist:
+            vol_sum, price_weighted = daily_hist[d]
+            avg_p = (price_weighted / vol_sum) if vol_sum > 0 else avg_30d_price
+            surge = round((vol_sum / max(avg_30d_vol, 1.0)) * 100.0, 1)
+            st, pt = classify_seasonal_status(surge, avg_p, avg_30d_price)
+            points.append(
+                {
+                    "day_offset": day_diff,
+                    "label": f"{d.month}/{d.day}({wd})",
+                    "short_label": f"D{day_diff}",
+                    "date": d.isoformat(),
+                    "is_forecast": False,
+                    "predicted_volume_kg": round(vol_sum, 1),
+                    "volume_kg": round(vol_sum, 1),
+                    "predicted_price_per_kg": round(avg_p, -1),
+                    "price_per_kg": round(avg_p, -1),
+                    "surge_ratio": surge,
+                    "seasonal_status": st,
+                    "price_trend": pt,
+                }
+            )
+        else:
+            points.append(
+                {
+                    "day_offset": day_diff,
+                    "label": f"{d.month}/{d.day}({wd})",
+                    "short_label": f"D{day_diff}",
+                    "date": d.isoformat(),
+                    "is_forecast": False,
+                    "predicted_volume_kg": None,
+                    "volume_kg": None,
+                    "predicted_price_per_kg": None,
+                    "price_per_kg": None,
+                    "surge_ratio": None,
+                    "seasonal_status": None,
+                    "price_trend": None,
+                }
+            )
 
     model_name = pred_rows[0].model_name if pred_rows else "MLPRegressor(64,32)-TimeSeries"
     optimal_comment = pred_rows[0].optimal_buy_comment if pred_rows else ""
@@ -215,7 +234,7 @@ def _build_7d_forecast_payload(
         )
 
     origin_info = trace_top_origin(
-        item_name, category_type=active_cat, target_date=resolved_date
+        item_name, category_type=active_cat, target_date=anchor_date
     )
 
     future_only = [p for p in points if p["day_offset"] >= 0]

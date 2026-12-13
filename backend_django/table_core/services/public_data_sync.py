@@ -822,7 +822,7 @@ def sync_recent_public_data_safe(days: int = 2) -> dict[str, Any]:
     if not os.environ.get("DATA_GO_KR_API_KEY", "").strip():
         return {"enabled": False, "reason": "DATA_GO_KR_API_KEY not set"}
 
-    result: dict[str, Any] = {"enabled": True, "mof": None, "at": None, "errors": []}
+    result: dict[str, Any] = {"enabled": True, "mof": None, "at": None, "sea_temp": None, "errors": []}
     try:
         sync_mof_markets(create_missing=False)
         result["mof"] = sync_mof_auctions(days=days, max_pages=60)
@@ -834,6 +834,13 @@ def sync_recent_public_data_safe(days: int = 2) -> dict[str, Any]:
         result["at"] = sync_at_auctions(days=days, max_pages=1, max_markets=5)
     except Exception as exc:
         result["errors"].append(f"at: {exc}")
+
+    try:
+        from table_core.services.sea_temp_sync import sync_sea_temperatures
+
+        result["sea_temp"] = sync_sea_temperatures(days=max(days, 7), include_prev_year=False)
+    except Exception as exc:
+        result["errors"].append(f"sea_temp: {exc}")
 
     return result
 

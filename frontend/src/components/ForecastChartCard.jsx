@@ -37,18 +37,24 @@ function ForecastTooltip({ active, payload }) {
         </span>
       </div>
       <div className="mt-1.5 space-y-1">
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-slate-300">출하량</span>
-          <span className="font-extrabold text-cyan-300">
-            {Math.round(pt.predicted_volume_kg).toLocaleString()} kg (평월 {Math.round(pt.surge_ratio)}%)
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-slate-300">kg당 경락가</span>
-          <span className="font-extrabold text-amber-300">
-            {Math.round(pt.predicted_price_per_kg).toLocaleString()} 원
-          </span>
-        </div>
+        {pt.predicted_volume_kg != null ? (
+          <>
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-slate-300">출하량</span>
+              <span className="font-extrabold text-cyan-300">
+                {Math.round(pt.predicted_volume_kg).toLocaleString()} kg (평월 {Math.round(pt.surge_ratio ?? 0)}%)
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-slate-300">kg당 경락가</span>
+              <span className="font-extrabold text-amber-300">
+                {Math.round(pt.predicted_price_per_kg ?? 0).toLocaleString()} 원
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="text-slate-400">위판 미개장 (실측 없음)</div>
+        )}
       </div>
     </div>
   );
@@ -76,7 +82,27 @@ export default function ForecastChartCard({
     return null;
   }
 
-  const points = forecastData.points;
+  const rawPoints = forecastData.points;
+  const pointByOffset = new Map(rawPoints.map((p) => [p.day_offset, p]));
+  const points = [];
+  for (let offset = -7; offset <= 7; offset += 1) {
+    if (pointByOffset.has(offset)) {
+      points.push(pointByOffset.get(offset));
+    } else if (offset < 0) {
+      points.push({
+        day_offset: offset,
+        label: `D${offset}`,
+        short_label: `D${offset}`,
+        date: "",
+        is_forecast: false,
+        predicted_volume_kg: null,
+        volume_kg: null,
+        predicted_price_per_kg: null,
+        price_per_kg: null,
+        surge_ratio: null,
+      });
+    }
+  }
   const lastShortLabel = points[points.length - 1]?.short_label;
   const hasToday = points.some((p) => p.short_label === "오늘");
   const gradId = `agriseaVolGrad_${theme.key}`;
@@ -240,6 +266,7 @@ export default function ForecastChartCard({
                 stroke={theme.hex.primary}
                 strokeWidth={2.2}
                 fill={`url(#${gradId})`}
+                connectNulls
                 activeDot={{ r: 4 }}
               />
               <Line
@@ -249,6 +276,7 @@ export default function ForecastChartCard({
                 name="경락가 (원/kg)"
                 stroke="#f59e0b"
                 strokeWidth={2.2}
+                connectNulls
                 dot={{ r: 2.2, fill: "#f59e0b" }}
                 activeDot={{ r: 4.5 }}
               />
