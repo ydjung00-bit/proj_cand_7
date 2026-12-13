@@ -5,7 +5,7 @@ import threading
 from typing import Optional
 
 from django.core.management import call_command
-from django.db.models import Max
+from django.db.models import Count, Max
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view
@@ -622,14 +622,31 @@ def forecast_price_trends(request):
         if d0_preds:
             category_param = d0_preds[0].category_type
 
+    record_days_map = {
+        row["item_name"]: row["cnt"]
+        for row in AuctionRecord.objects.filter(
+            market_id=market.id,
+            category_type=category_param,
+            is_outlier=False,
+        )
+        .values("item_name")
+        .annotate(cnt=Count("auction_date", distinct=True))
+    }
+
     requested_item = (request.query_params.get("item_name") or "").strip()
     selected_pred = next((p for p in d0_preds if p.item_name == requested_item), None)
     if not selected_pred and d0_preds:
-        selected_pred = d0_preds[0]
+        # When no item is explicitly requested, prefer an item with >=5 actual trading days
+        selected_pred = next(
+            (p for p in d0_preds if record_days_map.get(p.item_name, 0) >= 5),
+            None,
+        ) or max(d0_preds, key=lambda p: (record_days_map.get(p.item_name, 0), p.surge_ratio))
 
     selected_item = selected_pred.item_name if selected_pred else requested_item
     if not selected_item:
         return Response({"detail": "품목 데이터가 없습니다."}, status=status.HTTP_404_NOT_FOUND)
+
+    item_ref_date = selected_pred.target_date if selected_pred else resolved_date
 
     # Available items comparison list
     future_by_item: dict[str, list[SeasonalPrediction]] = {}
@@ -660,18 +677,19 @@ def forecast_price_trends(request):
                 "surge_ratio": round(float(p.surge_ratio), 1),
                 "seasonal_status": p.seasonal_status,
                 "price_trend": p.price_trend,
+                "record_days": record_days_map.get(p.item_name, 0),
             }
         )
 
-    # 30-day (or `days`) actual history
-    hist_start = resolved_date - timedelta(days=days - 1)
+    # 30-day (or `days`) actual history anchored to this item's own latest auction date
+    hist_start = item_ref_date - timedelta(days=days - 1)
     hist_records = list(
         AuctionRecord.objects.filter(
             market_id=market.id,
             category_type=category_param,
             item_name=selected_item,
             auction_date__gte=hist_start,
-            auction_date__lte=resolved_date,
+            auction_date__lte=item_ref_date,
             is_outlier=False,
         )
         .values("auction_date", "volume_kg", "avg_price_per_kg")
@@ -707,11 +725,11 @@ def forecast_price_trends(request):
             else 0.0
         )
         prev_price = price_val
-        offset = (d - resolved_date).days
+        offset = (d - item_ref_date).days
         daily_series.append(
             {
                 "date": d.isoformat(),
-                "label": f"{d.month}/{d.day}({WEEKDAY_KO[d.weekday()]})" if offset != 0 else "오늘",
+                "label": f"{d.month}/{d.day}({WEEKDAY_KO[d.weekday()]})" if offset != 0 else "기준일",
                 "day_offset": offset,
                 "min_price": min_val,
                 "avg_price": price_val,
@@ -773,7 +791,7 @@ def forecast_price_trends(request):
             "category": category_param,
             "selected_item": selected_item,
             "days": days,
-            "latest_date": resolved_date.isoformat(),
+            "latest_date": item_ref_date.isoformat(),
             "available_items": available_items,
             "daily_series": daily_series,
             "summary": {

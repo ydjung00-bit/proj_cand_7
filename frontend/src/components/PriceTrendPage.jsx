@@ -236,7 +236,8 @@ export default function PriceTrendPage({
             >
               {(data?.available_items || []).map((it) => (
                 <option key={it.item_name} value={it.item_name}>
-                  {it.item_name} ({Number(it.today_price).toLocaleString()}원/kg)
+                  {it.item_name} ({Number(it.today_price).toLocaleString()}원/kg
+                  {it.record_days != null ? ` · 실측 ${it.record_days}일` : ""})
                 </option>
               ))}
             </select>
@@ -516,6 +517,11 @@ export default function PriceTrendPage({
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-extrabold text-slate-900">
                         {it.item_name}
+                        {it.record_days != null && (
+                          <span className="ml-1.5 text-[10px] font-semibold text-slate-400">
+                            실측 {it.record_days}일
+                          </span>
+                        )}
                       </span>
                       <span className="text-xs font-black text-slate-900">
                         {Number(it.today_price).toLocaleString()}원/kg
