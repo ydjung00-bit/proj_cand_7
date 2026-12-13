@@ -400,6 +400,7 @@ def run_forecast_pipeline(
             "predictions_saved": 0,
             "model_name": "none",
             "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            "message": "예측 대상 경매 데이터가 없습니다.",
         }
 
     raw_df = pd.DataFrame(rows)

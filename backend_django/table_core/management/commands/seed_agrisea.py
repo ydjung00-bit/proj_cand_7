@@ -1521,6 +1521,6 @@ class Command(BaseCommand):
             self.style.SUCCESS(
                 f"✅ 식탁의 바다와 대지(AgriSea Table) 시딩 완료! "
                 f"시장 {Market.objects.count()}곳 · 경매 {AuctionRecord.objects.count():,}건 · "
-                f"{summary['message']} · 백오피스 계정 admin / agrisea2026!"
+                f"{summary.get('message', summary.get('status', ''))} · 백오피스 계정 admin / agrisea2026!"
             )
         )
