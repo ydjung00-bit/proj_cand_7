@@ -32,7 +32,9 @@ from table_core.services.origin_matcher import (
     trace_top_origin,
 )
 from table_core.services.predictor import (
+    BASELINE_LABELS,
     STATUS_ENTERING,
+    STATUS_NEW_SMALL,
     STATUS_PEAK,
     WEEKDAY_KO,
     classify_seasonal_status,
@@ -326,7 +328,10 @@ def list_markets(request):
     payload = []
     for m in markets:
         m_preds = preds_by_market.get(m.id, [])
-        top_pred = m_preds[0] if m_preds else None
+        top_pred = next(
+            (p for p in m_preds if p.seasonal_status != STATUS_NEW_SMALL),
+            m_preds[0] if m_preds else None,
+        )
         total_vol = (
             round(sum(p.predicted_volume_kg for p in m_preds), 1) if m_preds else None
         )
@@ -421,6 +426,7 @@ def seasonal_dashboard(request):
         )
 
     detections_out: list[dict] = []
+    small_or_new_out: list[dict] = []
     for p in d0_preds:
         price_change_pct = (
             round(
@@ -431,27 +437,32 @@ def seasonal_dashboard(request):
             if p.avg_30d_price_per_kg > 0
             else 0.0
         )
-        detections_out.append(
-            {
-                "id": p.id,
-                "date": p.target_date.isoformat(),
-                "market_id": p.market_id,
-                "category_type": p.category_type,
-                "item_name": p.item_name,
-                "species_name": p.item_name,
-                "today_volume_kg": round(p.predicted_volume_kg, 1),
-                "avg_30d_volume_kg": round(p.avg_30d_volume_kg, 1),
-                "today_price_per_kg": round(p.predicted_price_per_kg, -1),
-                "avg_30d_price_per_kg": round(p.avg_30d_price_per_kg, -1),
-                "price_change_pct": price_change_pct,
-                "surge_ratio": p.surge_ratio,
-                "seasonal_status": p.seasonal_status,
-                "price_trend": p.price_trend,
-                "optimal_buy_comment": p.optimal_buy_comment,
-                "detected_at": p.generated_at.isoformat() if p.generated_at else "",
-                "chart_history": chart_by_item.get(p.item_name, []),
-            }
-        )
+        b_type = getattr(p, "baseline_type", "RECENT_90D") or "RECENT_90D"
+        item_payload = {
+            "id": p.id,
+            "date": p.target_date.isoformat(),
+            "market_id": p.market_id,
+            "category_type": p.category_type,
+            "item_name": p.item_name,
+            "species_name": p.item_name,
+            "today_volume_kg": round(p.predicted_volume_kg, 1),
+            "avg_30d_volume_kg": round(p.avg_30d_volume_kg, 1),
+            "today_price_per_kg": round(p.predicted_price_per_kg, -1),
+            "avg_30d_price_per_kg": round(p.avg_30d_price_per_kg, -1),
+            "price_change_pct": price_change_pct,
+            "surge_ratio": p.surge_ratio,
+            "baseline_type": b_type,
+            "baseline_label": BASELINE_LABELS.get(b_type, "최근 90일 대비"),
+            "seasonal_status": p.seasonal_status,
+            "price_trend": p.price_trend,
+            "optimal_buy_comment": p.optimal_buy_comment,
+            "detected_at": p.generated_at.isoformat() if p.generated_at else "",
+            "chart_history": chart_by_item.get(p.item_name, []),
+        }
+        if p.seasonal_status == STATUS_NEW_SMALL:
+            small_or_new_out.append(item_payload)
+        else:
+            detections_out.append(item_payload)
 
     total_today_vol = round(sum(d["today_volume_kg"] for d in detections_out), 1)
     total_avg_vol = round(sum(d["avg_30d_volume_kg"] for d in detections_out), 1)
@@ -465,15 +476,16 @@ def seasonal_dashboard(request):
         1 for d in detections_out if d["seasonal_status"] == STATUS_ENTERING
     )
 
+    all_d0_out = detections_out + small_or_new_out
     requested_item = request.query_params.get("item_name")
     selected_det = None
     if requested_item and requested_item.strip():
         clean_req = requested_item.strip()
         selected_det = next(
-            (d for d in detections_out if d["item_name"] == clean_req), None
+            (d for d in all_d0_out if d["item_name"] == clean_req), None
         )
     if selected_det is None:
-        selected_det = detections_out[0]
+        selected_det = detections_out[0] if detections_out else small_or_new_out[0]
 
     forecast_7d = _build_7d_forecast_payload(
         market=market,
@@ -483,8 +495,10 @@ def seasonal_dashboard(request):
         avg_30d_vol=selected_det["avg_30d_volume_kg"],
         avg_30d_price=selected_det["avg_30d_price_per_kg"],
     )
+    forecast_7d["baseline_type"] = selected_det.get("baseline_type", "RECENT_90D")
+    forecast_7d["baseline_label"] = selected_det.get("baseline_label", "최근 90일 대비")
 
-    top_det = detections_out[0]
+    top_det = detections_out[0] if detections_out else small_or_new_out[0]
     top_origin_info = trace_top_origin(
         top_det["item_name"], category_type=active_cat, target_date=resolved_date
     )
@@ -492,7 +506,7 @@ def seasonal_dashboard(request):
     briefing = generate_seasonal_briefing(
         market_name=market.name,
         category_type=active_cat,
-        detections=detections_out,
+        detections=detections_out or small_or_new_out,
         total_today_vol=total_today_vol,
         total_avg_vol=total_avg_vol,
         top_origin_region=top_origin_info["top_origin"],
@@ -500,8 +514,12 @@ def seasonal_dashboard(request):
         optimal_buy_comment=forecast_7d["optimal_buy_comment"],
     )
 
+    top_ranked_pred = next(
+        (p for p in d0_preds if p.seasonal_status != STATUS_NEW_SMALL),
+        d0_preds[0],
+    )
     market_out = _build_market_payload(
-        market, top_pred=d0_preds[0], total_vol=total_today_vol
+        market, top_pred=top_ranked_pred, total_vol=total_today_vol
     )
 
     return Response(
@@ -509,7 +527,7 @@ def seasonal_dashboard(request):
             "market": market_out,
             "category_type": active_cat,
             "date": resolved_date.isoformat(),
-            "detected_at": detections_out[0]["detected_at"],
+            "detected_at": top_det["detected_at"],
             "total_today_volume_kg": total_today_vol,
             "total_avg_30d_volume_kg": total_avg_vol,
             "overall_surge_ratio": overall_surge,
@@ -520,6 +538,7 @@ def seasonal_dashboard(request):
             "ai_briefing": briefing,
             "llm_briefing": briefing,
             "detections": detections_out,
+            "small_or_new_items": small_or_new_out,
             "forecast_7d": forecast_7d,
         }
     )
@@ -706,6 +725,11 @@ def forecast_price_trends(request):
                 "forecast_7d_max_price": max(f_prices),
                 "today_volume_kg": round(float(p.predicted_volume_kg), 1),
                 "surge_ratio": round(float(p.surge_ratio), 1),
+                "baseline_type": getattr(p, "baseline_type", "RECENT_90D") or "RECENT_90D",
+                "baseline_label": BASELINE_LABELS.get(
+                    getattr(p, "baseline_type", "RECENT_90D") or "RECENT_90D",
+                    "최근 90일 대비",
+                ),
                 "seasonal_status": p.seasonal_status,
                 "price_trend": p.price_trend,
                 "record_days": record_days_map.get(p.item_name, 0),

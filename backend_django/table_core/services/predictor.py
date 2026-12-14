@@ -31,6 +31,21 @@ STATUS_PEAK = "🔥제철 절정(출하폭발)"
 STATUS_ENTERING = "🌱제철 진입"
 STATUS_STABLE = "안정(평년수준)"
 STATUS_ENDING = "끝물/감소"
+STATUS_NEW_SMALL = "신규/소량 출하"
+
+BASELINE_TYPE_YOY = "YOY_SAME_MONTH"
+BASELINE_TYPE_RECENT_90D = "RECENT_90D"
+BASELINE_LABELS = {
+    BASELINE_TYPE_YOY: "전년 동월 대비",
+    BASELINE_TYPE_RECENT_90D: "최근 90일 대비",
+}
+
+BASELINE_MIN_VOLUME_KG = {
+    CategoryType.SEAFOOD: 50.0,
+    CategoryType.VEGETABLE: 20.0,
+    CategoryType.FRUIT: 20.0,
+}
+BASELINE_MIN_TRADING_DAYS = 3
 
 PRICE_GOOD = "단가안정(가성비최고)"
 PRICE_HIGH = "단가상승"
@@ -141,21 +156,77 @@ def _load_sea_temp_lookup() -> tuple[dict[int, str], dict[str, dict[date, tuple[
 WEEKDAY_KO = ["월", "화", "수", "목", "금", "토", "일"]
 
 
-def classify_seasonal_status(
-    surge_ratio: float, today_price: float, avg_30d_price: float
-) -> tuple[str, str]:
-    price_ratio = (today_price / avg_30d_price) if avg_30d_price > 0 else 1.0
+def compute_seasonal_baseline(
+    grp_upto: pd.DataFrame,
+    series_date: date,
+    category_type: str,
+) -> tuple[float, float, str, int, bool]:
+    """
+    Compute seasonal baseline volume & price using:
+    1st priority: same calendar month of previous year (YOY_SAME_MONTH)
+    2nd priority: recent 90 days before series_date (RECENT_90D)
+    Returns (avg_base_vol, avg_base_price, baseline_type, base_days_count, is_small_or_new).
+    """
+    prev_year = series_date.year - 1
+    yoy_mask = grp_upto["auction_date"].apply(
+        lambda d: d.year == prev_year and d.month == series_date.month
+    )
+    yoy_df = grp_upto[yoy_mask]
 
-    if surge_ratio >= 250.0 and price_ratio <= 1.05:
+    if not yoy_df.empty:
+        base_df = yoy_df
+        baseline_type = BASELINE_TYPE_YOY
+    else:
+        hist_90_cut = series_date - timedelta(days=90)
+        base_df = grp_upto[
+            (grp_upto["auction_date"] < series_date)
+            & (grp_upto["auction_date"] >= hist_90_cut)
+        ]
+        if base_df.empty:
+            base_df = grp_upto[grp_upto["auction_date"] < series_date]
+        if base_df.empty:
+            base_df = grp_upto.tail(1)
+        baseline_type = BASELINE_TYPE_RECENT_90D
+
+    base_days_count = int(len(base_df))
+    raw_base_vol = float(base_df["volume_kg"].mean()) if base_days_count > 0 else 0.0
+    raw_base_price = float(base_df["avg_price_per_kg"].mean()) if base_days_count > 0 else 0.0
+
+    min_vol_floor = BASELINE_MIN_VOLUME_KG.get(category_type, 20.0)
+    is_small_or_new = (
+        base_days_count < BASELINE_MIN_TRADING_DAYS or raw_base_vol < min_vol_floor
+    )
+
+    return (
+        max(raw_base_vol, 1.0),
+        max(raw_base_price, 1.0),
+        baseline_type,
+        base_days_count,
+        is_small_or_new,
+    )
+
+
+def classify_seasonal_status(
+    surge_ratio: float,
+    today_price: float,
+    avg_base_price: float,
+    is_small_or_new: bool = False,
+) -> tuple[str, str]:
+    price_ratio = (today_price / avg_base_price) if avg_base_price > 0 else 1.0
+
+    if is_small_or_new:
+        seasonal_status = STATUS_NEW_SMALL
+    elif surge_ratio >= 250.0 and price_ratio <= 1.05:
         seasonal_status = STATUS_PEAK
-    elif 150.0 <= surge_ratio < 250.0 or (surge_ratio >= 250.0 and price_ratio > 1.05):
+    elif surge_ratio >= 130.0:
+        # Includes 130% <= surge_ratio < 250% AND surge_ratio >= 250% with price_ratio > 1.05
         seasonal_status = STATUS_ENTERING
-    elif surge_ratio < 50.0:
+    elif surge_ratio < 40.0:
         seasonal_status = STATUS_ENDING
     else:
         seasonal_status = STATUS_STABLE
 
-    if price_ratio <= 0.96 or (surge_ratio >= 250.0 and price_ratio <= 1.05):
+    if price_ratio <= 0.96 or (not is_small_or_new and surge_ratio >= 250.0 and price_ratio <= 1.05):
         price_trend = PRICE_GOOD
     elif price_ratio >= 1.10:
         price_trend = PRICE_HIGH
@@ -177,12 +248,23 @@ def _build_optimal_buy_comment(
     item_name: str,
     top_origin: str,
     future_points: list[dict],
-    avg_30d_price: float,
+    avg_30d_price: float = 0.0,
     sea_temp_info: Optional[dict[str, float]] = None,
     is_mapped_station: bool = False,
+    baseline_label: str = "최근 90일 대비",
+    is_small_or_new: bool = False,
+    avg_base_price: Optional[float] = None,
 ) -> str:
     if not future_points:
         return f"{item_name}의 향후 7일 시계열 예측 데이터를 집계 중입니다."
+
+    effective_base_price = avg_base_price if avg_base_price is not None else avg_30d_price
+    origin_prefix = f"{top_origin} " if top_origin else ""
+    if is_small_or_new:
+        return (
+            f"{origin_prefix}{item_name}은(는) 평월 기준 물량 또는 거래일수가 적어 "
+            f"신규/소량 출하 품목으로 분류되었습니다."
+        )
 
     peak_pt = max(future_points, key=lambda p: p["predicted_volume_kg"])
     day_off = peak_pt["day_offset"]
@@ -191,38 +273,37 @@ def _build_optimal_buy_comment(
     peak_surge = round(peak_pt["surge_ratio"])
     min_price = min(p["predicted_price_per_kg"] for p in future_points)
     drop_pct = (
-        round(((avg_30d_price - min_price) / max(avg_30d_price, 1.0)) * 100.0)
-        if avg_30d_price > 0
+        round(((effective_base_price - min_price) / max(effective_base_price, 1.0)) * 100.0)
+        if effective_base_price > 0
         else 0
     )
-    origin_prefix = f"{top_origin} " if top_origin else ""
 
     if peak_surge >= 250:
         when_label = (
             f"{day_off}일 후({wd}요일)" if day_off > 0 else f"오늘({wd}요일)"
         )
         drop_msg = (
-            f"경락가가 평월 대비 {abs(drop_pct)}% 하락할"
+            f"경락가가 {baseline_label} {abs(drop_pct)}% 하락할"
             if drop_pct >= 5
             else "최상의 신선도와 가성비가 유지될"
         )
         base_comment = (
-            f"딥러닝(MLP) 예측 결과 {when_label} {origin_prefix}{item_name} 출하량이 평월 대비 {peak_surge}%로 "
+            f"딥러닝(MLP) 예측 결과 {when_label} {origin_prefix}{item_name} 출하량이 {baseline_label} {peak_surge}%로 "
             f"정점을 찍고 {drop_msg} 전망입니다. 이번 주~주말 산지직송 구매 및 현장 방문 최적기입니다."
         )
-    elif peak_surge >= 150:
+    elif peak_surge >= 130:
         base_comment = (
             f"향후 7일간 {origin_prefix}{item_name} 출하량이 점진적으로 늘어나 {day_off}일 후({wd}요일) "
-            f"평월 대비 {peak_surge}% 수준에 도달하며 본격 제철 소비 적기에 진입합니다."
+            f"{baseline_label} {peak_surge}% 수준에 도달하며 본격 제철 소비 적기에 진입합니다."
         )
-    elif peak_surge < 60:
+    elif peak_surge < 40:
         base_comment = (
             f"향후 7일 {origin_prefix}{item_name} 물량은 마무리(끝물) 추세로 감소가 예상되어 "
             f"선별 직배송 또는 대체 제철 품목 구매를 권장합니다."
         )
     else:
         base_comment = (
-            f"향후 7일간 {origin_prefix}{item_name} 출하량({peak_surge}%)과 도매 시세가 안정적으로 유지되어 "
+            f"향후 7일간 {origin_prefix}{item_name} 출하량({baseline_label} {peak_surge}%)과 도매 시세가 안정적으로 유지되어 "
             f"언제든 합리적인 가격에 이용하기 좋습니다."
         )
 
@@ -462,23 +543,15 @@ def run_forecast_pipeline(
         series_date = today_row["auction_date"].iloc[-1]
 
         series_count += 1
-        hist_30_cut = series_date - timedelta(days=30)
-        history_30 = grp_upto[
-            (grp_upto["auction_date"] < series_date) & (grp_upto["auction_date"] >= hist_30_cut)
-        ]
-        if history_30.empty:
-            history_30 = grp_upto[grp_upto["auction_date"] < series_date]
-        if history_30.empty:
-            history_30 = today_row
-
-        avg_30_vol = max(float(history_30["volume_kg"].mean()), 1.0)
-        avg_30_price = max(float(history_30["avg_price_per_kg"].mean()), 1.0)
+        avg_30_vol, avg_30_price, baseline_type, _base_days, is_small_or_new = (
+            compute_seasonal_baseline(grp_upto, series_date, cat)
+        )
 
         today_vol = float(today_row["volume_kg"].iloc[-1])
         today_price = float(today_row["avg_price_per_kg"].iloc[-1])
         today_surge = round((today_vol / avg_30_vol) * 100.0, 1)
         d0_status, d0_price_trend = classify_seasonal_status(
-            today_surge, today_price, avg_30_price
+            today_surge, today_price, avg_30_price, is_small_or_new=is_small_or_new
         )
         if d0_status == STATUS_PEAK:
             peak_d0_count += 1
@@ -573,7 +646,7 @@ def run_forecast_pipeline(
             pred_price = round(avg_30_price * pred_p_mult, -1)
             pred_surge = round((pred_vol / avg_30_vol) * 100.0, 1)
             f_status, f_price_trend = classify_seasonal_status(
-                pred_surge, pred_price, avg_30_price
+                pred_surge, pred_price, avg_30_price, is_small_or_new=is_small_or_new
             )
 
             vols_buf.append(pred_vol)
@@ -597,9 +670,11 @@ def run_forecast_pipeline(
             item_name=item_name,
             top_origin=top_orig,
             future_points=future_rows,
-            avg_30d_price=avg_30_price,
+            avg_base_price=avg_30_price,
             sea_temp_info=d0_sea_feats,
             is_mapped_station=is_mapped_station,
+            baseline_label=BASELINE_LABELS.get(baseline_type, "최근 90일 대비"),
+            is_small_or_new=is_small_or_new,
         )
 
         for pt in future_rows:
@@ -615,6 +690,7 @@ def run_forecast_pipeline(
                     avg_30d_volume_kg=round(avg_30_vol, 1),
                     avg_30d_price_per_kg=round(avg_30_price, -1),
                     surge_ratio=pt["surge_ratio"],
+                    baseline_type=baseline_type,
                     is_peak_season=pt["is_peak_season"],
                     seasonal_status=pt["seasonal_status"],
                     price_trend=pt["price_trend"],

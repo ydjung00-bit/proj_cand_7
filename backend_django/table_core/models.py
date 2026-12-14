@@ -129,7 +129,12 @@ class SeasonalPrediction(models.Model):
     predicted_price_per_kg = models.FloatField("예측/실측 경락가 (원/kg)")
     avg_30d_volume_kg = models.FloatField("30일 일평균 출하량 (kg)")
     avg_30d_price_per_kg = models.FloatField("30일 평균 경락가 (원/kg)")
-    surge_ratio = models.FloatField("30일 평균 대비 급증율 (%)", db_index=True)
+    surge_ratio = models.FloatField("평월 대비 급증율 (%)", db_index=True)
+    baseline_type = models.CharField(
+        "평월 기준 유형",
+        max_length=20,
+        default="RECENT_90D",
+    )
     is_peak_season = models.BooleanField("제철 절정 여부", default=False)
     seasonal_status = models.CharField("제철 상태 판정", max_length=40)
     price_trend = models.CharField("가격 추세", max_length=40)

@@ -206,7 +206,7 @@ export default function SeasonalRankingList({
                       theme
                     )}`}
                   >
-                    평월 대비 {Math.round(item.surge_ratio)}%
+                    {item.baseline_label || "평월 대비"} {Math.round(item.surge_ratio)}%
                   </span>
                   {onOpenAlertRule && (
                     <button
@@ -271,7 +271,13 @@ export default function SeasonalRankingList({
                     />
                   </div>
                   <div className="flex items-center justify-between text-[10px] text-slate-400">
-                    <span>30일 평균</span>
+                    <span>
+                      {item.baseline_type === "YOY_SAME_MONTH"
+                        ? "전년 동월 평균"
+                        : item.baseline_type === "RECENT_90D"
+                        ? "최근 90일 평균"
+                        : "평월 기준"}
+                    </span>
                     <span>{Math.round(item.avg_30d_volume_kg).toLocaleString()} kg</span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">

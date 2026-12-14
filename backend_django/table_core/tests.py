@@ -624,3 +624,184 @@ class BackfillResumableTests(TestCase):
         )
         self.assertEqual(rec.volume_kg, 40495.0)
         self.assertAlmostEqual(rec.avg_price_per_kg, 8182.14, places=1)
+
+
+class SeasonalBaselineAndStatusTests(TestCase):
+    def test_yoy_same_month_priority_and_recent_90d_fallback(self):
+        import pandas as pd
+        from table_core.services.predictor import (
+            BASELINE_TYPE_RECENT_90D,
+            BASELINE_TYPE_YOY,
+            compute_seasonal_baseline,
+        )
+
+        # Case 1: Has previous year same month (2025-10) -> YOY_SAME_MONTH
+        rows = [
+            {"auction_date": date(2025, 10, 1), "volume_kg": 100.0, "avg_price_per_kg": 8000.0},
+            {"auction_date": date(2025, 10, 5), "volume_kg": 200.0, "avg_price_per_kg": 8200.0},
+            {"auction_date": date(2025, 10, 10), "volume_kg": 300.0, "avg_price_per_kg": 8400.0},
+            {"auction_date": date(2025, 11, 1), "volume_kg": 999.0, "avg_price_per_kg": 9999.0},
+            {"auction_date": date(2026, 9, 15), "volume_kg": 50.0, "avg_price_per_kg": 9000.0},
+            {"auction_date": date(2026, 10, 20), "volume_kg": 400.0, "avg_price_per_kg": 7500.0},
+        ]
+        df = pd.DataFrame(rows)
+        avg_v, avg_p, b_type, b_days, is_small = compute_seasonal_baseline(
+            df, date(2026, 10, 20), CategoryType.SEAFOOD
+        )
+        self.assertEqual(b_type, BASELINE_TYPE_YOY)
+        self.assertEqual(b_days, 3)
+        self.assertAlmostEqual(avg_v, 200.0, places=1)
+        self.assertAlmostEqual(avg_p, 8200.0, places=1)
+        self.assertFalse(is_small)
+
+        # Case 2: No previous year same month -> RECENT_90D fallback
+        df_no_yoy = pd.DataFrame(
+            [
+                {"auction_date": date(2026, 8, 1), "volume_kg": 60.0, "avg_price_per_kg": 5000.0},
+                {"auction_date": date(2026, 8, 15), "volume_kg": 80.0, "avg_price_per_kg": 5200.0},
+                {"auction_date": date(2026, 9, 1), "volume_kg": 100.0, "avg_price_per_kg": 5400.0},
+                {"auction_date": date(2026, 10, 20), "volume_kg": 240.0, "avg_price_per_kg": 4800.0},
+            ]
+        )
+        avg_v2, avg_p2, b_type2, b_days2, is_small2 = compute_seasonal_baseline(
+            df_no_yoy, date(2026, 10, 20), CategoryType.SEAFOOD
+        )
+        self.assertEqual(b_type2, BASELINE_TYPE_RECENT_90D)
+        self.assertEqual(b_days2, 3)
+        self.assertAlmostEqual(avg_v2, 80.0, places=1)
+        self.assertFalse(is_small2)
+
+    def test_category_volume_floor_and_min_days_small_status(self):
+        import pandas as pd
+        from table_core.services.predictor import (
+            STATUS_ENTERING,
+            STATUS_ENDING,
+            STATUS_NEW_SMALL,
+            STATUS_PEAK,
+            STATUS_STABLE,
+            classify_seasonal_status,
+            compute_seasonal_baseline,
+        )
+
+        # 30kg average: small for SEAFOOD (<50kg), valid for VEGETABLE (>=20kg)
+        df = pd.DataFrame(
+            [
+                {"auction_date": date(2026, 9, 1), "volume_kg": 30.0, "avg_price_per_kg": 4000.0},
+                {"auction_date": date(2026, 9, 10), "volume_kg": 30.0, "avg_price_per_kg": 4000.0},
+                {"auction_date": date(2026, 9, 20), "volume_kg": 30.0, "avg_price_per_kg": 4000.0},
+                {"auction_date": date(2026, 10, 20), "volume_kg": 90.0, "avg_price_per_kg": 3800.0},
+            ]
+        )
+        _, _, _, _, seafood_small = compute_seasonal_baseline(
+            df, date(2026, 10, 20), CategoryType.SEAFOOD
+        )
+        _, _, _, _, veg_small = compute_seasonal_baseline(
+            df, date(2026, 10, 20), CategoryType.VEGETABLE
+        )
+        self.assertTrue(seafood_small)
+        self.assertFalse(veg_small)
+
+        # Fewer than 3 trading days -> always small/new
+        df_short = pd.DataFrame(
+            [
+                {"auction_date": date(2026, 9, 1), "volume_kg": 500.0, "avg_price_per_kg": 4000.0},
+                {"auction_date": date(2026, 9, 10), "volume_kg": 500.0, "avg_price_per_kg": 4000.0},
+                {"auction_date": date(2026, 10, 20), "volume_kg": 900.0, "avg_price_per_kg": 3800.0},
+            ]
+        )
+        _, _, _, days_short, is_short_small = compute_seasonal_baseline(
+            df_short, date(2026, 10, 20), CategoryType.SEAFOOD
+        )
+        self.assertEqual(days_short, 2)
+        self.assertTrue(is_short_small)
+
+        # Adjusted status classification thresholds & high-price fallback
+        self.assertEqual(
+            classify_seasonal_status(300.0, 5000.0, 5000.0, is_small_or_new=True)[0],
+            STATUS_NEW_SMALL,
+        )
+        self.assertEqual(
+            classify_seasonal_status(260.0, 5000.0, 5000.0, is_small_or_new=False)[0],
+            STATUS_PEAK,
+        )
+        # Surge >= 250% but price > 1.05x -> falls into STATUS_ENTERING
+        self.assertEqual(
+            classify_seasonal_status(280.0, 6000.0, 5000.0, is_small_or_new=False)[0],
+            STATUS_ENTERING,
+        )
+        self.assertEqual(
+            classify_seasonal_status(135.0, 5000.0, 5000.0, is_small_or_new=False)[0],
+            STATUS_ENTERING,
+        )
+        self.assertEqual(
+            classify_seasonal_status(45.0, 5000.0, 5000.0, is_small_or_new=False)[0],
+            STATUS_STABLE,
+        )
+        self.assertEqual(
+            classify_seasonal_status(35.0, 5000.0, 5000.0, is_small_or_new=False)[0],
+            STATUS_ENDING,
+        )
+
+    def test_seasonal_dashboard_excludes_new_small_from_top_ranking(self):
+        from django.test import Client
+        from table_core.models import Market, SeasonalPrediction
+        from table_core.services.predictor import (
+            BASELINE_TYPE_YOY,
+            STATUS_NEW_SMALL,
+            STATUS_PEAK,
+        )
+
+        mkt = Market.objects.create(
+            name="테스트수협위판장",
+            short_name="테스트수협",
+            market_type="SEAFOOD_PORT",
+            region="경남",
+            address="경남 테스트시",
+            lat=35.0,
+            lon=128.0,
+        )
+        SeasonalPrediction.objects.create(
+            market=mkt,
+            category_type=CategoryType.SEAFOOD,
+            item_name="극소량품목",
+            target_date=date(2026, 12, 12),
+            day_offset=0,
+            predicted_volume_kg=1500.0,
+            predicted_price_per_kg=5000.0,
+            avg_30d_volume_kg=2.0,
+            avg_30d_price_per_kg=5000.0,
+            surge_ratio=75000.0,
+            baseline_type=BASELINE_TYPE_YOY,
+            is_peak_season=False,
+            seasonal_status=STATUS_NEW_SMALL,
+            price_trend="보통",
+        )
+        SeasonalPrediction.objects.create(
+            market=mkt,
+            category_type=CategoryType.SEAFOOD,
+            item_name="참굴",
+            target_date=date(2026, 12, 12),
+            day_offset=0,
+            predicted_volume_kg=5000.0,
+            predicted_price_per_kg=8000.0,
+            avg_30d_volume_kg=1500.0,
+            avg_30d_price_per_kg=9000.0,
+            surge_ratio=333.3,
+            baseline_type=BASELINE_TYPE_YOY,
+            is_peak_season=True,
+            seasonal_status=STATUS_PEAK,
+            price_trend="단가안정(가성비최고)",
+        )
+
+        client = Client()
+        resp = client.get(f"/api/seasonal/dashboard?market_id={mkt.id}&category=SEAFOOD")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        det_names = [d["item_name"] for d in body["detections"]]
+        self.assertEqual(det_names, ["참굴"])
+        self.assertEqual(body["detections"][0]["baseline_type"], BASELINE_TYPE_YOY)
+        self.assertEqual(body["detections"][0]["baseline_label"], "전년 동월 대비")
+        self.assertEqual(
+            [d["item_name"] for d in body["small_or_new_items"]],
+            ["극소량품목"],
+        )
