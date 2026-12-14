@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BarChart3, ChevronDown, ChevronUp, FilterX, Heart, TrendingDown, TrendingUp } from "lucide-react";
+import { BarChart3, Bell, ChevronDown, ChevronUp, FilterX, Heart, TrendingDown, TrendingUp } from "lucide-react";
 import { getCategoryTheme } from "../theme";
 
 function getStatusBadgeStyle(status) {
@@ -77,6 +77,8 @@ export default function SeasonalRankingList({
   activeCategory,
   isItemFavorited,
   onToggleFavoriteItem,
+  hasItemAlertRule,
+  onOpenAlertRule,
 }) {
   const [showAll, setShowAll] = useState(false);
   const theme = getCategoryTheme(activeCategory);
@@ -148,6 +150,7 @@ export default function SeasonalRankingList({
           );
 
           const favActive = isItemFavorited ? isItemFavorited(itemName) : false;
+          const alertActive = hasItemAlertRule ? hasItemAlertRule(itemName) : false;
 
           return (
             <div
@@ -205,6 +208,28 @@ export default function SeasonalRankingList({
                   >
                     평월 대비 {Math.round(item.surge_ratio)}%
                   </span>
+                  {onOpenAlertRule && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenAlertRule({
+                          itemName,
+                          currentSurgeRatio: item.surge_ratio,
+                          currentPricePerKg: item.today_price_per_kg,
+                        });
+                      }}
+                      title={alertActive ? "알림 조건 수정" : "알림 조건 설정"}
+                      aria-label={`${itemName} 알림 조건 설정`}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-lg border transition ${
+                        alertActive
+                          ? "border-amber-300 bg-amber-50 text-amber-600"
+                          : "border-slate-200 bg-white text-slate-400 hover:border-amber-200 hover:text-amber-600"
+                      }`}
+                    >
+                      <Bell className={`h-3.5 w-3.5 ${alertActive ? "fill-amber-400 text-amber-600" : ""}`} />
+                    </button>
+                  )}
                   {onToggleFavoriteItem && (
                     <button
                       type="button"

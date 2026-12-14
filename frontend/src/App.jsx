@@ -17,6 +17,7 @@ import {
   generateLlmRecipe,
   triggerBatchDetection,
 } from "./api/client";
+import AlertRuleModal from "./components/AlertRuleModal";
 import CategoryTab from "./components/CategoryTab";
 import DirectFarmCard from "./components/DirectFarmCard";
 import ForecastChartCard from "./components/ForecastChartCard";
@@ -31,6 +32,26 @@ import SeasonalRankingList from "./components/SeasonalRankingList";
 
 const SWR_CACHE_PREFIX = "agrisea_swr_v1_";
 const FAVORITES_STORAGE_KEY = "agrisea_favorites_v1";
+const ALERT_RULES_STORAGE_KEY = "agrisea_alert_rules_v1";
+const BROWSER_PUSH_STORAGE_KEY = "agrisea_browser_push_v1";
+
+function readAlertRules() {
+  try {
+    const raw = window.localStorage.getItem(ALERT_RULES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readBrowserPushEnabled() {
+  try {
+    return window.localStorage.getItem(BROWSER_PUSH_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 function readFavorites() {
   try {
@@ -91,6 +112,13 @@ export default function App() {
   const [highlightedRestaurantId, setHighlightedRestaurantId] = useState(null);
   const highlightTimerRef = useRef(null);
   const [favorites, setFavorites] = useState(() => readFavorites());
+  const [alertRules, setAlertRules] = useState(() => readAlertRules());
+  const [alertTarget, setAlertTarget] = useState(null);
+  const [matchedAlerts, setMatchedAlerts] = useState([]);
+  const [browserPushEnabled, setBrowserPushEnabled] = useState(() => readBrowserPushEnabled());
+  const [browserPushNote, setBrowserPushNote] = useState("");
+  const marketDashSnapshotsRef = useRef({});
+  const notifiedAlertIdsRef = useRef(new Set());
   const [reservingRestaurant, setReservingRestaurant] = useState(null);
   const [recenterTick, setRecenterTick] = useState(0);
 
@@ -101,6 +129,22 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [favorites]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ALERT_RULES_STORAGE_KEY, JSON.stringify(alertRules));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [alertRules]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BROWSER_PUSH_STORAGE_KEY, String(browserPushEnabled));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [browserPushEnabled]);
 
   const asideRef = useRef(null);
   const directFarmRef = useRef(null);
@@ -530,6 +574,108 @@ export default function App() {
     loadRecipe,
   ]);
 
+  const evaluateAndNotifyAlerts = useCallback(
+    (forceBrowserNotify = false) => {
+      const rules = Object.values(alertRules);
+      if (rules.length === 0) {
+        setMatchedAlerts([]);
+        return;
+      }
+
+      const nextAlerts = [];
+      rules.forEach((rule) => {
+        const snapKey = `${rule.category}::${rule.marketId}`;
+        const snapshot =
+          marketDashSnapshotsRef.current[snapKey] ||
+          readSwrCache(`dash_${rule.category}_${rule.marketId}`)?.seasonalData ||
+          null;
+
+        const detection = snapshot?.detections?.find(
+          (d) => (d.item_name || d.species_name) === rule.itemName
+        );
+
+        let surgeRatio = detection?.surge_ratio ?? null;
+        const pricePerKg = detection?.today_price_per_kg ?? null;
+
+        if (surgeRatio == null && rule.category === activeCategory) {
+          const marketRow = markets.find((m) => m.market_id === rule.marketId);
+          if (
+            marketRow &&
+            (marketRow.top_peak_item || marketRow.top_peak_species) === rule.itemName
+          ) {
+            surgeRatio = marketRow.top_surge_ratio ?? null;
+          }
+        }
+
+        const matchedSurge =
+          rule.minSurgeRatio != null &&
+          surgeRatio != null &&
+          surgeRatio >= rule.minSurgeRatio;
+        const matchedPrice =
+          rule.maxPricePerKg != null &&
+          pricePerKg != null &&
+          pricePerKg > 0 &&
+          pricePerKg <= rule.maxPricePerKg;
+
+        if (matchedSurge || matchedPrice) {
+          const reasons = [];
+          if (matchedSurge) {
+            reasons.push(`출하량 ${Math.round(surgeRatio)}%`);
+          }
+          if (matchedPrice) {
+            reasons.push(`단가 ${Math.round(pricePerKg).toLocaleString()}원/kg`);
+          }
+          const alertId = `${rule.id}_${reasons.join("_")}`;
+          nextAlerts.push({
+            id: alertId,
+            ruleId: rule.id,
+            category: rule.category,
+            marketId: rule.marketId,
+            marketShortName: rule.marketShortName,
+            itemName: rule.itemName,
+            surgeRatio,
+            pricePerKg,
+            message: `🔥 ${rule.marketShortName} ${rule.itemName}이(가) 목표 조건(${reasons.join(" · ")})에 도달했습니다`,
+          });
+        }
+      });
+
+      setMatchedAlerts(nextAlerts);
+
+      if (
+        browserPushEnabled &&
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        window.Notification.permission === "granted"
+      ) {
+        if (forceBrowserNotify) {
+          notifiedAlertIdsRef.current.clear();
+        }
+        nextAlerts.forEach((alert) => {
+          if (!notifiedAlertIdsRef.current.has(alert.id)) {
+            notifiedAlertIdsRef.current.add(alert.id);
+            try {
+              new window.Notification("식탁의 바다와 대지 · 제철 가성비 알림", {
+                body: alert.message,
+              });
+            } catch {
+              // Ignore browser notification runtime errors
+            }
+          }
+        });
+      }
+    },
+    [alertRules, activeCategory, markets, browserPushEnabled]
+  );
+
+  useEffect(() => {
+    if (seasonalData?.market?.market_id) {
+      const snapKey = `${activeCategory}::${seasonalData.market.market_id}`;
+      marketDashSnapshotsRef.current[snapKey] = seasonalData;
+    }
+    evaluateAndNotifyAlerts(false);
+  }, [seasonalData, activeCategory, evaluateAndNotifyAlerts]);
+
   const handleRefreshDetection = useCallback(async () => {
     setIsBatchRunning(true);
     setError(null);
@@ -544,6 +690,38 @@ export default function App() {
           selectedItem
         );
       }
+
+      // Also refresh any other markets that have configured alert rules
+      const extraRuleTargets = [];
+      const seenTargets = new Set(
+        selectedMarketId ? [`${activeCategory}::${selectedMarketId}`] : []
+      );
+      Object.values(alertRules).forEach((rule) => {
+        const key = `${rule.category}::${rule.marketId}`;
+        if (!seenTargets.has(key)) {
+          seenTargets.add(key);
+          extraRuleTargets.push(rule);
+        }
+      });
+
+      if (extraRuleTargets.length > 0) {
+        const results = await Promise.allSettled(
+          extraRuleTargets.map((r) =>
+            fetchSeasonalDashboard(r.marketId, r.category, null).then((res) => ({
+              key: `${r.category}::${r.marketId}`,
+              res,
+            }))
+          )
+        );
+        results.forEach((outcome) => {
+          if (outcome.status === "fulfilled" && outcome.value?.res) {
+            marketDashSnapshotsRef.current[outcome.value.key] = outcome.value.res;
+          }
+        });
+      }
+
+      evaluateAndNotifyAlerts(true);
+
       if (selectedItem) {
         try {
           const farmRes = await fetchD2cOriginMatch(
@@ -567,6 +745,8 @@ export default function App() {
     activeCategory,
     selectedMarketId,
     selectedItem,
+    alertRules,
+    evaluateAndNotifyAlerts,
   ]);
 
   const handleScrollToPlaces = useCallback(() => {
@@ -704,6 +884,127 @@ export default function App() {
     setFavorites((prev) => prev.filter((f) => f.id !== favId));
   }, []);
 
+  const hasItemAlertRule = useCallback(
+    (itemName) => {
+      if (!selectedMarketId || !itemName) return false;
+      const ruleKey = `${activeCategory}::${selectedMarketId}::${itemName}`;
+      return Boolean(alertRules[ruleKey]);
+    },
+    [alertRules, activeCategory, selectedMarketId]
+  );
+
+  const handleOpenAlertRuleFromCard = useCallback(
+    ({ itemName, currentSurgeRatio, currentPricePerKg }) => {
+      if (!selectedMarketId || !activeMarket || !itemName) return;
+      setAlertTarget({
+        category: activeCategory,
+        marketId: selectedMarketId,
+        marketShortName: activeMarket.short_name || activeMarket.market_name,
+        itemName,
+        currentSurgeRatio,
+        currentPricePerKg,
+      });
+    },
+    [activeCategory, selectedMarketId, activeMarket]
+  );
+
+  const handleOpenFavoriteAlert = useCallback(
+    (fav) => {
+      if (!fav?.itemName || !fav?.marketId) return;
+      const snapKey = `${fav.category}::${fav.marketId}`;
+      const snapshot =
+        marketDashSnapshotsRef.current[snapKey] ||
+        readSwrCache(`dash_${fav.category}_${fav.marketId}`)?.seasonalData ||
+        null;
+      const det = snapshot?.detections?.find(
+        (d) => (d.item_name || d.species_name) === fav.itemName
+      );
+      setAlertTarget({
+        category: fav.category || activeCategory,
+        marketId: fav.marketId,
+        marketShortName: fav.marketShortName,
+        itemName: fav.itemName,
+        currentSurgeRatio: det?.surge_ratio ?? null,
+        currentPricePerKg: det?.today_price_per_kg ?? null,
+      });
+    },
+    [activeCategory]
+  );
+
+  const handleSaveAlertRule = useCallback((ruleInput) => {
+    const ruleId = `${ruleInput.category}::${ruleInput.marketId}::${ruleInput.itemName}`;
+    setAlertRules((prev) => ({
+      ...prev,
+      [ruleId]: {
+        id: ruleId,
+        ...ruleInput,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+
+    // Ensure the item is also in favorites so it's accessible from '내 관심 목록'
+    const favId = `item_${ruleInput.category}_${ruleInput.marketId}_${ruleInput.itemName}`;
+    setFavorites((prev) =>
+      prev.some((f) => f.id === favId)
+        ? prev
+        : [
+            {
+              id: favId,
+              type: "item",
+              marketId: ruleInput.marketId,
+              marketShortName: ruleInput.marketShortName,
+              category: ruleInput.category,
+              itemName: ruleInput.itemName,
+            },
+            ...prev,
+          ]
+    );
+  }, []);
+
+  const handleDeleteAlertRule = useCallback((ruleId) => {
+    setAlertRules((prev) => {
+      const next = { ...prev };
+      delete next[ruleId];
+      return next;
+    });
+  }, []);
+
+  const handleToggleBrowserPush = useCallback(async (nextEnabled) => {
+    if (!nextEnabled) {
+      setBrowserPushEnabled(false);
+      setBrowserPushNote("");
+      return;
+    }
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setBrowserPushEnabled(false);
+      setBrowserPushNote("현재 브라우저는 데스크톱 알림을 지원하지 않아 인앱 알림만 동작합니다.");
+      return;
+    }
+    try {
+      if (window.Notification.permission === "granted") {
+        setBrowserPushEnabled(true);
+        setBrowserPushNote("");
+        return;
+      }
+      if (window.Notification.permission === "denied") {
+        setBrowserPushEnabled(false);
+        setBrowserPushNote("브라우저 알림 권한이 거부되어 인앱 알림만 동작합니다.");
+        return;
+      }
+      const permission = await window.Notification.requestPermission();
+      if (permission === "granted") {
+        setBrowserPushEnabled(true);
+        setBrowserPushNote("");
+      } else {
+        setBrowserPushEnabled(false);
+        setBrowserPushNote("브라우저 알림 권한이 허용되지 않아 인앱 알림만 동작합니다.");
+      }
+    } catch {
+      setBrowserPushEnabled(false);
+      setBrowserPushNote("브라우저 알림 설정 중 오류가 발생해 인앱 알림만 동작합니다.");
+    }
+  }, []);
+
   const handleSelectFavorite = useCallback(
     async (fav) => {
       const epoch = ++selectionEpochRef.current;
@@ -762,6 +1063,8 @@ export default function App() {
       activeCategory={activeCategory}
       isItemFavorited={isItemFavorited}
       onToggleFavoriteItem={toggleFavoriteItem}
+      hasItemAlertRule={hasItemAlertRule}
+      onOpenAlertRule={handleOpenAlertRuleFromCard}
     />
   );
 
@@ -874,6 +1177,11 @@ export default function App() {
         }
         isMarketFavorited={isMarketFavorited}
         onToggleFavoriteMarket={toggleFavoriteMarket}
+        alerts={matchedAlerts}
+        onSelectAlert={handleSelectFavorite}
+        browserPushEnabled={browserPushEnabled}
+        onToggleBrowserPush={handleToggleBrowserPush}
+        browserPushNote={browserPushNote}
       />
 
       {activeView === "price-trends" ? (
@@ -897,6 +1205,8 @@ export default function App() {
         favorites={favorites}
         onSelectFavorite={handleSelectFavorite}
         onRemoveFavorite={handleRemoveFavorite}
+        alertRules={alertRules}
+        onOpenFavoriteAlert={handleOpenFavoriteAlert}
       />
 
       {isFetchingMain && elapsedSec >= 3 && !error && (
@@ -1077,6 +1387,20 @@ export default function App() {
         market={activeMarket}
         onClose={handleCloseReserve}
         activeCategory={activeCategory}
+      />
+
+      <AlertRuleModal
+        target={alertTarget}
+        existingRule={
+          alertTarget
+            ? alertRules[
+                `${alertTarget.category}::${alertTarget.marketId}::${alertTarget.itemName}`
+              ] || null
+            : null
+        }
+        onSave={handleSaveAlertRule}
+        onDelete={handleDeleteAlertRule}
+        onClose={() => setAlertTarget(null)}
       />
         </>
       )}

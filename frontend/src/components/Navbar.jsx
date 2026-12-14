@@ -1,4 +1,5 @@
-import { Anchor, ChevronDown, Heart, Leaf, LineChart, MapPin, RefreshCw, ShieldCheck, Sparkles, Sprout, Waves } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Anchor, Bell, ChevronDown, Heart, Leaf, LineChart, MapPin, RefreshCw, ShieldCheck, Sparkles, Sprout, Waves } from "lucide-react";
 import { getCategoryTheme } from "../theme";
 
 const REGION_GROUPS = [
@@ -28,7 +29,32 @@ export default function Navbar({
   onTogglePriceTrends,
   isMarketFavorited = false,
   onToggleFavoriteMarket,
+  alerts = [],
+  onSelectAlert,
+  browserPushEnabled = false,
+  onToggleBrowserPush,
+  browserPushNote = "",
 }) {
+  const [alertMenuOpen, setAlertMenuOpen] = useState(false);
+  const alertMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!alertMenuOpen) return;
+    const handleOutside = (e) => {
+      if (alertMenuRef.current && !alertMenuRef.current.contains(e.target)) {
+        setAlertMenuOpen(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === "Escape") setAlertMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [alertMenuOpen]);
   const apiBase = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
   const adminHref = `${apiBase}/admin/`;
   const theme = getCategoryTheme(activeCategory);
@@ -204,6 +230,93 @@ export default function Navbar({
               {isBatchRunning ? "DL 예측 분석중..." : "오늘의 AI 탐지 새로고침"}
             </span>
           </button>
+
+          {/* In-App & Browser Push Notification Bell */}
+          <div className="relative" ref={alertMenuRef}>
+            <button
+              type="button"
+              onClick={() => setAlertMenuOpen((prev) => !prev)}
+              aria-label="제철 가성비 알림"
+              aria-expanded={alertMenuOpen}
+              data-testid="alert-bell-button"
+              className={`relative inline-flex items-center justify-center rounded-xl border p-2 transition ${
+                alerts.length > 0
+                  ? "border-amber-400/60 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                  : "border-slate-700 bg-slate-800/90 text-slate-300 hover:border-slate-500 hover:text-white"
+              }`}
+            >
+              <Bell className="h-4 w-4" />
+              {alerts.length > 0 && (
+                <span
+                  data-testid="alert-badge-count"
+                  className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-black text-white shadow"
+                >
+                  {alerts.length > 9 ? "9+" : alerts.length}
+                </span>
+              )}
+            </button>
+
+            {alertMenuOpen && (
+              <div
+                role="menu"
+                data-testid="alert-dropdown"
+                className="absolute right-0 mt-2 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl sm:w-96"
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-4 py-2.5">
+                  <span className="text-xs font-extrabold text-slate-800">
+                    제철 가성비 알림 ({alerts.length})
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-bold text-slate-600">
+                    <span>브라우저 알림 받기</span>
+                    <input
+                      type="checkbox"
+                      checked={browserPushEnabled}
+                      onChange={(e) => onToggleBrowserPush?.(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-300 accent-cyan-600"
+                    />
+                  </label>
+                </div>
+
+                {browserPushNote && (
+                  <div className="border-b border-amber-100 bg-amber-50 px-4 py-1.5 text-[11px] font-semibold text-amber-800">
+                    {browserPushNote}
+                  </div>
+                )}
+
+                <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
+                  {alerts.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-500">
+                      목표 조건에 도달한 관심 품목이 아직 없습니다.
+                      <br />
+                      <span className="text-[11px] text-slate-400">
+                        품목 카드 또는 내 관심 목록의 종 아이콘에서 조건을 설정해 보세요.
+                      </span>
+                    </div>
+                  ) : (
+                    alerts.map((alert) => (
+                      <button
+                        key={alert.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setAlertMenuOpen(false);
+                          onSelectAlert?.(alert);
+                        }}
+                        className="flex w-full flex-col gap-1 px-4 py-3 text-left transition hover:bg-cyan-50/60"
+                      >
+                        <span className="text-xs font-bold leading-snug text-slate-900">
+                          {alert.message}
+                        </span>
+                        <span className="text-[10px] font-semibold text-cyan-700">
+                          클릭하여 {alert.marketShortName} · {alert.itemName} 바로 보기 →
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
