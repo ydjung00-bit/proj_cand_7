@@ -30,6 +30,17 @@ import SeasonalBriefingCard from "./components/SeasonalBriefingCard";
 import SeasonalRankingList from "./components/SeasonalRankingList";
 
 const SWR_CACHE_PREFIX = "agrisea_swr_v1_";
+const FAVORITES_STORAGE_KEY = "agrisea_favorites_v1";
+
+function readFavorites() {
+  try {
+    const raw = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 function readSwrCache(key) {
   try {
@@ -76,8 +87,20 @@ export default function App() {
   const [loadingRecipe, setLoadingRecipe] = useState(false);
 
   const [focusedRestaurantId, setFocusedRestaurantId] = useState(null);
+  const [focusTick, setFocusTick] = useState(0);
+  const [highlightedRestaurantId, setHighlightedRestaurantId] = useState(null);
+  const highlightTimerRef = useRef(null);
+  const [favorites, setFavorites] = useState(() => readFavorites());
   const [reservingRestaurant, setReservingRestaurant] = useState(null);
   const [recenterTick, setRecenterTick] = useState(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favorites));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [favorites]);
 
   const asideRef = useRef(null);
   const directFarmRef = useRef(null);
@@ -562,6 +585,19 @@ export default function App() {
 
   const handleFocusRestaurant = useCallback((rest) => {
     setFocusedRestaurantId(rest.id);
+    setFocusTick((t) => t + 1);
+  }, []);
+
+  const handleSelectRestaurantFromMap = useCallback((rest) => {
+    setFocusedRestaurantId(rest.id);
+    setHighlightedRestaurantId(rest.id);
+    setSheetState((prev) => (prev === "peek" ? "half" : prev));
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedRestaurantId(null);
+    }, 2600);
   }, []);
 
   const handleOpenReserve = useCallback((rest) => {
@@ -603,6 +639,111 @@ export default function App() {
     seasonalData?.market ||
     null;
 
+  const isMarketFavorited = favorites.some(
+    (f) =>
+      f.type === "market" &&
+      f.marketId === selectedMarketId &&
+      f.category === activeCategory
+  );
+
+  const toggleFavoriteMarket = useCallback(() => {
+    if (!selectedMarketId || !activeMarket) return;
+    const favId = `mkt_${activeCategory}_${selectedMarketId}`;
+    setFavorites((prev) =>
+      prev.some((f) => f.id === favId)
+        ? prev.filter((f) => f.id !== favId)
+        : [
+            {
+              id: favId,
+              type: "market",
+              marketId: selectedMarketId,
+              marketShortName: activeMarket.short_name || activeMarket.market_name,
+              category: activeCategory,
+            },
+            ...prev,
+          ]
+    );
+  }, [selectedMarketId, activeMarket, activeCategory]);
+
+  const isItemFavorited = useCallback(
+    (itemName) =>
+      favorites.some(
+        (f) =>
+          f.type === "item" &&
+          f.marketId === selectedMarketId &&
+          f.category === activeCategory &&
+          f.itemName === itemName
+      ),
+    [favorites, selectedMarketId, activeCategory]
+  );
+
+  const toggleFavoriteItem = useCallback(
+    (itemName) => {
+      if (!selectedMarketId || !activeMarket || !itemName) return;
+      const favId = `item_${activeCategory}_${selectedMarketId}_${itemName}`;
+      setFavorites((prev) =>
+        prev.some((f) => f.id === favId)
+          ? prev.filter((f) => f.id !== favId)
+          : [
+              {
+                id: favId,
+                type: "item",
+                marketId: selectedMarketId,
+                marketShortName: activeMarket.short_name || activeMarket.market_name,
+                category: activeCategory,
+                itemName,
+              },
+              ...prev,
+            ]
+      );
+    },
+    [selectedMarketId, activeMarket, activeCategory]
+  );
+
+  const handleRemoveFavorite = useCallback((favId) => {
+    setFavorites((prev) => prev.filter((f) => f.id !== favId));
+  }, []);
+
+  const handleSelectFavorite = useCallback(
+    async (fav) => {
+      const epoch = ++selectionEpochRef.current;
+      const targetCat = fav.category || activeCategory;
+      const targetMktId = fav.marketId;
+      const targetItem = fav.itemName || null;
+
+      setActiveView("dashboard");
+      setError(null);
+      setFocusedRestaurantId(null);
+      setHighlightedRestaurantId(null);
+      setSelectedItem(targetItem);
+      setDirectFarmData(null);
+
+      if (targetCat !== activeCategory) {
+        setActiveCategory(targetCat);
+        await loadMarkets(targetCat);
+        if (epoch !== selectionEpochRef.current) return;
+      }
+      setSelectedMarketId(targetMktId);
+      await loadMarketDashboard(targetMktId, targetCat, targetItem, epoch);
+      if (targetItem) {
+        setLoadingDirectFarm(true);
+        try {
+          const farmRes = await fetchD2cOriginMatch(targetItem, targetCat, targetMktId);
+          if (epoch === selectionEpochRef.current) {
+            setDirectFarmData(farmRes);
+          }
+        } catch {
+          // ignore optional D2C match failure
+        } finally {
+          if (epoch === selectionEpochRef.current) {
+            setLoadingDirectFarm(false);
+          }
+        }
+      }
+    },
+    [activeCategory, loadMarkets, loadMarketDashboard]
+  );
+
   const briefingCard = (
     <SeasonalBriefingCard
       key="briefing"
@@ -619,6 +760,8 @@ export default function App() {
       selectedItem={selectedItem}
       onSelectItem={handleSelectItem}
       activeCategory={activeCategory}
+      isItemFavorited={isItemFavorited}
+      onToggleFavoriteItem={toggleFavoriteItem}
     />
   );
 
@@ -653,6 +796,7 @@ export default function App() {
         restaurants={restaurants}
         selectedItem={selectedItem}
         focusedRestaurantId={focusedRestaurantId}
+        highlightedRestaurantId={highlightedRestaurantId}
         onFocusRestaurant={handleFocusRestaurant}
         onOpenReserve={handleOpenReserve}
         onClearItem={handleClearItem}
@@ -728,6 +872,8 @@ export default function App() {
         onTogglePriceTrends={() =>
           activeView === "price-trends" ? closePriceTrends() : openPriceTrends()
         }
+        isMarketFavorited={isMarketFavorited}
+        onToggleFavoriteMarket={toggleFavoriteMarket}
       />
 
       {activeView === "price-trends" ? (
@@ -748,6 +894,9 @@ export default function App() {
         onSelectCategory={handleSelectCategory}
         marketCount={markets.length}
         selectedMarketName={activeMarket?.market_name}
+        favorites={favorites}
+        onSelectFavorite={handleSelectFavorite}
+        onRemoveFavorite={handleRemoveFavorite}
       />
 
       {isFetchingMain && elapsedSec >= 3 && !error && (
@@ -912,8 +1061,9 @@ export default function App() {
             restaurants={restaurants}
             selectedItem={selectedItem}
             focusedRestaurantId={focusedRestaurantId}
+            focusTick={focusTick}
             onSelectMarket={handleSelectMarket}
-            onSelectRestaurant={handleFocusRestaurant}
+            onSelectRestaurant={handleSelectRestaurantFromMap}
             onOpenReserve={handleOpenReserve}
             recenterTick={recenterTick}
             onRecenter={handleRecenter}

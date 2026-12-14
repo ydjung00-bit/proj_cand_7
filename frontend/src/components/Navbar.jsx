@@ -1,4 +1,4 @@
-import { Anchor, ChevronDown, Leaf, LineChart, MapPin, RefreshCw, ShieldCheck, Sparkles, Sprout, Waves } from "lucide-react";
+import { Anchor, ChevronDown, Heart, Leaf, LineChart, MapPin, RefreshCw, ShieldCheck, Sparkles, Sprout, Waves } from "lucide-react";
 import { getCategoryTheme } from "../theme";
 
 const REGION_GROUPS = [
@@ -26,6 +26,8 @@ export default function Navbar({
   activeCategory,
   activeView = "dashboard",
   onTogglePriceTrends,
+  isMarketFavorited = false,
+  onToggleFavoriteMarket,
 }) {
   const apiBase = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
   const adminHref = `${apiBase}/admin/`;
@@ -141,6 +143,22 @@ export default function Navbar({
             </select>
             <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-slate-400" />
           </div>
+
+          {onToggleFavoriteMarket && selectedMarketId && (
+            <button
+              type="button"
+              onClick={onToggleFavoriteMarket}
+              title={isMarketFavorited ? "관심 시장 해제" : "관심 시장 찜하기"}
+              aria-label="관심 시장 찜하기"
+              className={`inline-flex items-center justify-center rounded-xl border p-2 transition ${
+                isMarketFavorited
+                  ? "border-rose-400/60 bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
+                  : "border-slate-700 bg-slate-800/90 text-slate-300 hover:border-slate-500 hover:text-white"
+              }`}
+            >
+              <Heart className={`h-4 w-4 ${isMarketFavorited ? "fill-rose-400 text-rose-400" : ""}`} />
+            </button>
+          )}
 
           {activeMarket && (
             <div className="hidden items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-800/60 px-3 py-2 text-xs text-slate-300 xl:flex">

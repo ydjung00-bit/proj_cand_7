@@ -15,6 +15,7 @@ export default function RestaurantList({
   restaurants,
   selectedItem,
   focusedRestaurantId,
+  highlightedRestaurantId = null,
   onFocusRestaurant,
   onOpenReserve,
   onClearItem,
@@ -43,6 +44,27 @@ export default function RestaurantList({
     () => filteredRestaurants.slice(0, visibleCount),
     [filteredRestaurants, visibleCount]
   );
+
+  useEffect(() => {
+    if (!highlightedRestaurantId) return;
+    const idx = filteredRestaurants.findIndex((r) => r.id === highlightedRestaurantId);
+    if (idx === -1 && selectedSubCategory !== "전체") {
+      setSelectedSubCategory("전체");
+      return;
+    }
+    if (idx >= visibleCount) {
+      setVisibleCount(idx + 6);
+    }
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector(
+        `[data-restaurant-id="${highlightedRestaurantId}"]`
+      );
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [highlightedRestaurantId, filteredRestaurants, visibleCount, selectedSubCategory]);
 
   const titleText = selectedItem
     ? `오늘 들어온 '${selectedItem}' 취급 ${theme.placeNoun}`
@@ -109,6 +131,7 @@ export default function RestaurantList({
         <div className="space-y-2.5">
           {visibleRestaurants.map((rest) => {
             const isFocused = focusedRestaurantId === rest.id;
+            const isHighlighted = highlightedRestaurantId === rest.id;
             const kakaoDirUrl = `https://map.kakao.com/link/to/${encodeURIComponent(
               rest.name
             )},${rest.lat},${rest.lon}`;
@@ -116,9 +139,12 @@ export default function RestaurantList({
             return (
               <article
                 key={rest.id}
+                data-restaurant-id={rest.id}
                 onClick={() => onFocusRestaurant(rest)}
                 className={`cursor-pointer rounded-2xl border p-3.5 transition-all ${
-                  isFocused
+                  isHighlighted
+                    ? "border-cyan-500 bg-cyan-50/60 shadow-lg ring-4 ring-cyan-400/80 animate-pulse"
+                    : isFocused
                     ? `${theme.tw.cardSelected} shadow-md ring-2`
                     : rest.is_seasonal_match
                     ? `${theme.tw.cardSeasonalBorder} bg-white shadow-sm hover:shadow-md`

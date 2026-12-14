@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BarChart3, ChevronDown, ChevronUp, FilterX, TrendingDown, TrendingUp } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronUp, FilterX, Heart, TrendingDown, TrendingUp } from "lucide-react";
 import { getCategoryTheme } from "../theme";
 
 function getStatusBadgeStyle(status) {
@@ -75,6 +75,8 @@ export default function SeasonalRankingList({
   selectedItem,
   onSelectItem,
   activeCategory,
+  isItemFavorited,
+  onToggleFavoriteItem,
 }) {
   const [showAll, setShowAll] = useState(false);
   const theme = getCategoryTheme(activeCategory);
@@ -145,18 +147,27 @@ export default function SeasonalRankingList({
             Math.round((item.avg_30d_volume_kg / maxCompare) * 100)
           );
 
+          const favActive = isItemFavorited ? isItemFavorited(itemName) : false;
+
           return (
-            <button
+            <div
               key={`${item.category_type || activeCategory}-${itemName}`}
-              type="button"
+              role="button"
+              tabIndex={0}
               onClick={() => onSelectItem(isSelected ? null : itemName)}
-              className={`group w-full rounded-2xl border p-3.5 text-left transition-all ${
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSelectItem(isSelected ? null : itemName);
+                }
+              }}
+              className={`group w-full cursor-pointer rounded-2xl border p-3.5 text-left transition-all ${
                 isSelected
                   ? `${theme.tw.cardSelected} shadow-md ring-2`
                   : `border-slate-200 bg-white shadow-sm hover:shadow-md ${theme.tw.cardHover}`
               }`}
             >
-              {/* Top Row: Rank + Item + Status + Surge Badge */}
+              {/* Top Row: Rank + Item + Status + Surge Badge + Favorite */}
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span
@@ -169,7 +180,7 @@ export default function SeasonalRankingList({
                     {index + 1}
                   </span>
                   <div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-sm leading-none">{theme.emoji}</span>
                       <span className="text-sm font-extrabold text-slate-900">
                         {itemName}
@@ -185,14 +196,34 @@ export default function SeasonalRankingList({
                   </div>
                 </div>
 
-                <span
-                  className={`shrink-0 rounded-lg px-2 py-0.5 text-xs font-extrabold ${getSurgeBadgeStyle(
-                    item.surge_ratio,
-                    theme
-                  )}`}
-                >
-                  평월 대비 {Math.round(item.surge_ratio)}%
-                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span
+                    className={`rounded-lg px-2 py-0.5 text-xs font-extrabold ${getSurgeBadgeStyle(
+                      item.surge_ratio,
+                      theme
+                    )}`}
+                  >
+                    평월 대비 {Math.round(item.surge_ratio)}%
+                  </span>
+                  {onToggleFavoriteItem && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleFavoriteItem(itemName);
+                      }}
+                      title={favActive ? "관심 품목 해제" : "관심 품목 찜하기"}
+                      aria-label={`${itemName} 찜하기`}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-lg border transition ${
+                        favActive
+                          ? "border-rose-300 bg-rose-50 text-rose-500"
+                          : "border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:text-rose-500"
+                      }`}
+                    >
+                      <Heart className={`h-3.5 w-3.5 ${favActive ? "fill-rose-500 text-rose-500" : ""}`} />
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Volume Comparison Bar + Price Info */}
@@ -261,7 +292,7 @@ export default function SeasonalRankingList({
                 isSelected={isSelected}
                 theme={theme}
               />
-            </button>
+            </div>
           );
         })}
       </div>

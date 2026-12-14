@@ -233,6 +233,7 @@ function MapFlyController({ market, recenterTick, nationwideTick }) {
 function ClusteredRestaurantMarkers({
   restaurants,
   focusedRestaurantId,
+  focusTick = 0,
   onSelectRestaurant,
   onOpenReserve,
   theme,
@@ -340,15 +341,18 @@ function ClusteredRestaurantMarkers({
     const group = clusterRef.current;
     if (!marker || !group) return;
 
-    if (typeof group.zoomToShowLayer === "function") {
-      group.zoomToShowLayer(marker, () => {
-        marker.openPopup();
-      });
-    } else {
-      map.panTo(marker.getLatLng());
+    const focusAndOpen = () => {
+      const targetZoom = Math.max(map.getZoom(), 16);
+      map.setView(marker.getLatLng(), targetZoom, { animate: true });
       marker.openPopup();
+    };
+
+    if (typeof group.zoomToShowLayer === "function") {
+      group.zoomToShowLayer(marker, focusAndOpen);
+    } else {
+      focusAndOpen();
     }
-  }, [focusedRestaurantId, map]);
+  }, [focusedRestaurantId, focusTick, map]);
 
   return null;
 }
@@ -360,6 +364,7 @@ export default function MarketMap({
   restaurants,
   selectedItem,
   focusedRestaurantId,
+  focusTick = 0,
   onSelectMarket,
   onSelectRestaurant,
   onOpenReserve,
@@ -474,6 +479,7 @@ export default function MarketMap({
         <ClusteredRestaurantMarkers
           restaurants={restaurants}
           focusedRestaurantId={focusedRestaurantId}
+          focusTick={focusTick}
           onSelectRestaurant={onSelectRestaurant}
           onOpenReserve={onOpenReserve}
           theme={theme}

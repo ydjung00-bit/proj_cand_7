@@ -1,3 +1,4 @@
+import { Star, X } from "lucide-react";
 import { CATEGORY_KEYS, CATEGORY_THEMES } from "../theme";
 
 export default function CategoryTab({
@@ -5,6 +6,9 @@ export default function CategoryTab({
   onSelectCategory,
   marketCount,
   selectedMarketName,
+  favorites = [],
+  onSelectFavorite,
+  onRemoveFavorite,
 }) {
   return (
     <div className="relative z-20 border-b border-slate-200 bg-white/95 px-4 py-2.5 shadow-sm backdrop-blur lg:px-6">
@@ -60,6 +64,43 @@ export default function CategoryTab({
           )}
         </div>
       </div>
+
+      {favorites.length > 0 && (
+        <div
+          data-testid="favorites-bar"
+          className="mt-2 flex items-center gap-1.5 overflow-x-auto border-t border-slate-100 pt-2"
+        >
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-extrabold text-amber-600">
+            <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+            내 관심 목록
+          </span>
+          {favorites.map((fav) => (
+            <span
+              key={fav.id}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50/80 pl-2.5 pr-1 py-0.5 text-[11px] font-bold text-amber-900"
+            >
+              <button
+                type="button"
+                onClick={() => onSelectFavorite?.(fav)}
+                className="hover:underline"
+              >
+                ⭐ {fav.marketShortName}
+                {fav.itemName ? ` · ${fav.itemName}` : ""}
+              </button>
+              {onRemoveFavorite && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveFavorite(fav.id)}
+                  aria-label="관심 목록 삭제"
+                  className="rounded-full p-0.5 text-amber-600/70 hover:bg-amber-200/70 hover:text-amber-900"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
