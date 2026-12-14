@@ -50,7 +50,12 @@ const STYLE_OPTIONS = [
 ];
 
 export default function AdminPage({ onBack, onOverridesChanged }) {
-  const configuredPassword = (import.meta.env.VITE_ADMIN_PASSWORD || "").trim();
+  const configuredAdminId = (
+    import.meta.env.VITE_ADMIN_ID || "ydjung00@gmail.com"
+  ).trim();
+  const configuredPassword = (
+    import.meta.env.VITE_ADMIN_PASSWORD || "1234"
+  ).trim();
   const apiBase = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
   const djangoAdminHref = `${apiBase}/admin/`;
 
@@ -61,6 +66,7 @@ export default function AdminPage({ onBack, onOverridesChanged }) {
       return false;
     }
   });
+  const [adminIdInput, setAdminIdInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
   const [authError, setAuthError] = useState("");
 
@@ -98,8 +104,11 @@ export default function AdminPage({ onBack, onOverridesChanged }) {
 
   const handleUnlock = (e) => {
     e.preventDefault();
-    if (configuredPassword && passwordInput !== configuredPassword) {
-      setAuthError("관리자 비밀번호가 일치하지 않습니다.");
+    if (
+      adminIdInput.trim() !== configuredAdminId ||
+      passwordInput !== configuredPassword
+    ) {
+      setAuthError("관리자 ID 또는 비밀번호가 일치하지 않습니다.");
       return;
     }
     setAuthError("");
@@ -111,18 +120,9 @@ export default function AdminPage({ onBack, onOverridesChanged }) {
     }
   };
 
-  const handleDemoEnter = () => {
-    setAuthError("");
-    setUnlocked(true);
-    try {
-      window.sessionStorage.setItem(ADMIN_SESSION_KEY, "true");
-    } catch {
-      // ignore
-    }
-  };
-
   const handleLock = () => {
     setUnlocked(false);
+    setAdminIdInput("");
     setPasswordInput("");
     try {
       window.sessionStorage.removeItem(ADMIN_SESSION_KEY);
@@ -382,38 +382,50 @@ export default function AdminPage({ onBack, onOverridesChanged }) {
           </div>
 
           <form onSubmit={handleUnlock} className="space-y-4 p-6">
-            {configuredPassword ? (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="admin-id-input"
+                  className="block text-xs font-extrabold text-slate-700"
+                >
+                  관리자 ID
+                </label>
+                <input
+                  id="admin-id-input"
+                  type="email"
+                  required
+                  value={adminIdInput}
+                  onChange={(e) => setAdminIdInput(e.target.value)}
+                  placeholder="ydjung00@gmail.com"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-cyan-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+                />
+              </div>
+
               <div className="space-y-1.5">
                 <label
                   htmlFor="admin-password-input"
                   className="block text-xs font-extrabold text-slate-700"
                 >
-                  관리자 비밀번호 (VITE_ADMIN_PASSWORD)
+                  관리자 비밀번호
                 </label>
                 <div className="relative flex items-center">
                   <KeyRound className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
                   <input
                     id="admin-password-input"
                     type="password"
+                    required
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
                     placeholder="비밀번호를 입력하세요"
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-sm font-semibold text-slate-900 focus:border-cyan-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
                   />
                 </div>
-                {authError && (
-                  <p className="text-xs font-bold text-rose-600">{authError}</p>
-                )}
               </div>
-            ) : (
-              <div className="rounded-xl border border-cyan-200 bg-cyan-50/70 p-3.5 text-xs leading-relaxed text-cyan-900">
-                <p className="font-extrabold">데모 체험 모드 안내</p>
-                <p className="mt-1 text-cyan-800">
-                  현재 환경변수 <code className="rounded bg-cyan-100 px-1">VITE_ADMIN_PASSWORD</code>가
-                  설정되지 않아 운영자 데모 모드로 바로 체험할 수 있습니다. (수정한 노출/LLM/맛집 설정은 브라우저에 즉시 반영됩니다.)
-                </p>
-              </div>
-            )}
+
+              {authError && (
+                <p className="text-xs font-bold text-rose-600">{authError}</p>
+              )}
+            </div>
 
             <div className="flex items-center justify-between gap-2 pt-1">
               <button
@@ -425,24 +437,13 @@ export default function AdminPage({ onBack, onOverridesChanged }) {
                 대시보드로 돌아가기
               </button>
 
-              {configuredPassword ? (
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" />
-                  관리자 입장
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleDemoEnter}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" />
-                  데모 모드로 입장
-                </button>
-              )}
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" />
+                관리자 로그인
+              </button>
             </div>
           </form>
         </div>
