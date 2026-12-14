@@ -1089,6 +1089,10 @@ export default function App() {
     const name = d.item_name || d.species_name;
     return !hiddenItemsMap[buildItemOverrideKey(activeCategory, selectedMarketId, name)];
   });
+  const visibleSmallOrNewItems = (seasonalData?.small_or_new_items || []).filter((d) => {
+    const name = d.item_name || d.species_name;
+    return !hiddenItemsMap[buildItemOverrideKey(activeCategory, selectedMarketId, name)];
+  });
 
   const activeRecipeTargetItem =
     selectedItem || visibleDetections[0]?.item_name || seasonalData?.detections?.[0]?.item_name || null;
@@ -1111,6 +1115,7 @@ export default function App() {
     <SeasonalRankingList
       key="ranking"
       detections={visibleDetections}
+      smallOrNewItems={visibleSmallOrNewItems}
       selectedItem={selectedItem}
       onSelectItem={handleSelectItem}
       activeCategory={activeCategory}

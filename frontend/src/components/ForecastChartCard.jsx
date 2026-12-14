@@ -13,8 +13,9 @@ import {
   YAxis,
 } from "recharts";
 import { getCategoryTheme } from "../theme";
+import { getBaselineLabel } from "../utils/baseline";
 
-function ForecastTooltip({ active, payload }) {
+function ForecastTooltip({ active, payload, baselineLabel = "평월 대비" }) {
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0]?.payload;
   if (!pt) return null;
@@ -43,7 +44,7 @@ function ForecastTooltip({ active, payload }) {
             <div className="flex items-center justify-between gap-4">
               <span className="text-slate-300">출하량</span>
               <span className="font-extrabold text-cyan-300">
-                {Math.round(pt.predicted_volume_kg).toLocaleString()} kg (평월 {Math.round(pt.surge_ratio ?? 0)}%)
+                {Math.round(pt.predicted_volume_kg).toLocaleString()} kg ({baselineLabel} {Math.round(pt.surge_ratio ?? 0)}%)
               </span>
             </div>
             <div className="flex items-center justify-between gap-4">
@@ -111,6 +112,7 @@ export default function ForecastChartCard({
     points.some((p) => p.short_label === lbl)
   );
   const rawModelName = forecastData.model_name || "MLPRegressor(64,32)-TimeSeries";
+  const baselineLabel = getBaselineLabel(forecastData.baseline_type);
 
   return (
     <section
@@ -159,6 +161,9 @@ export default function ForecastChartCard({
           </div>
 
           <div className="flex items-center gap-2 text-[11px] text-slate-300">
+            <span className="rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-200">
+              {baselineLabel}
+            </span>
             <span className="inline-flex items-center gap-0.5 font-bold text-amber-300">
               <TrendingUp className="h-3 w-3" />
               정점 {forecastData.peak_day_label} ({Math.round(forecastData.peak_surge_ratio)}%)
@@ -232,7 +237,7 @@ export default function ForecastChartCard({
                   v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`
                 }
               />
-              <Tooltip content={<ForecastTooltip />} />
+              <Tooltip content={<ForecastTooltip baselineLabel={baselineLabel} />} />
               {hasToday && lastShortLabel && (
                 <ReferenceArea
                   yAxisId="vol"

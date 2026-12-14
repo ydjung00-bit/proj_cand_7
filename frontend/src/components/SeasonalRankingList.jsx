@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import { BarChart3, Bell, ChevronDown, ChevronUp, FilterX, Heart, TrendingDown, TrendingUp } from "lucide-react";
 import { getCategoryTheme } from "../theme";
+import { getBaselineAvgLabel, getBaselineLabel } from "../utils/baseline";
 
 function getStatusBadgeStyle(status) {
+  if (status.includes("신규/소량")) {
+    return "bg-slate-100 text-slate-600 border-slate-300";
+  }
   if (status.includes("제철 절정")) {
     return "bg-gradient-to-r from-amber-500/15 to-rose-500/15 text-rose-700 border-rose-300";
   }
@@ -72,6 +76,7 @@ function MiniShipmentBarChart({ history, isPeak, isSelected, theme }) {
 
 export default function SeasonalRankingList({
   detections,
+  smallOrNewItems = [],
   selectedItem,
   onSelectItem,
   activeCategory,
@@ -87,9 +92,18 @@ export default function SeasonalRankingList({
     setShowAll(false);
   }, [activeCategory]);
 
-  if (!detections || detections.length === 0) return null;
+  const rankedItems = (detections || []).filter(
+    (d) => d.seasonal_status !== "신규/소량 출하"
+  );
+  const detectedSmall = (detections || []).filter(
+    (d) => d.seasonal_status === "신규/소량 출하"
+  );
+  const combinedSmall = [...detectedSmall, ...(smallOrNewItems || [])];
+  const allExpandedItems = [...rankedItems, ...combinedSmall];
 
-  const visibleItems = showAll ? detections : detections.slice(0, 4);
+  if (allExpandedItems.length === 0) return null;
+
+  const visibleItems = showAll ? allExpandedItems : rankedItems.slice(0, 4);
 
   return (
     <section className="space-y-2.5">
@@ -112,7 +126,7 @@ export default function SeasonalRankingList({
               필터 해제
             </button>
           )}
-          {detections.length > 4 && (
+          {allExpandedItems.length > 4 && (
             <button
               type="button"
               onClick={() => setShowAll((prev) => !prev)}
@@ -124,7 +138,7 @@ export default function SeasonalRankingList({
                 </>
               ) : (
                 <>
-                  전체 {detections.length}종 <ChevronDown className="h-3 w-3" />
+                  전체 {allExpandedItems.length}종 <ChevronDown className="h-3 w-3" />
                 </>
               )}
             </button>
@@ -138,7 +152,10 @@ export default function SeasonalRankingList({
         {visibleItems.map((item, index) => {
           const itemName = item.item_name || item.species_name;
           const isSelected = selectedItem === itemName;
-          const isPeak = item.seasonal_status.includes("제철 절정");
+          const isNewSmall = item.seasonal_status === "신규/소량 출하";
+          const isPeak = !isNewSmall && item.seasonal_status.includes("제철 절정");
+          const baselineLabel = getBaselineLabel(item.baseline_type);
+          const baselineAvgLabel = getBaselineAvgLabel(item.baseline_type);
           const maxCompare = Math.max(item.today_volume_kg, item.avg_30d_volume_kg, 1);
           const todayWidthPct = Math.max(
             6,
@@ -200,14 +217,24 @@ export default function SeasonalRankingList({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <span
-                    className={`rounded-lg px-2 py-0.5 text-xs font-extrabold ${getSurgeBadgeStyle(
-                      item.surge_ratio,
-                      theme
-                    )}`}
-                  >
-                    {item.baseline_label || "평월 대비"} {Math.round(item.surge_ratio)}%
-                  </span>
+                  {isNewSmall ? (
+                    <span
+                      title="기준 기간 물량 또는 거래일수가 적어 % 증감률을 제외하고 소량 출하로 표시합니다."
+                      className="rounded-lg border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600"
+                    >
+                      기준 물량 소량
+                    </span>
+                  ) : (
+                    <span
+                      title={`${baselineLabel} 기준 출하량 ${Math.round(item.surge_ratio)}%`}
+                      className={`rounded-lg px-2 py-0.5 text-xs font-extrabold ${getSurgeBadgeStyle(
+                        item.surge_ratio,
+                        theme
+                      )}`}
+                    >
+                      {baselineLabel} {Math.round(item.surge_ratio)}%
+                    </span>
+                  )}
                   {onOpenAlertRule && (
                     <button
                       type="button"
@@ -271,13 +298,7 @@ export default function SeasonalRankingList({
                     />
                   </div>
                   <div className="flex items-center justify-between text-[10px] text-slate-400">
-                    <span>
-                      {item.baseline_type === "YOY_SAME_MONTH"
-                        ? "전년 동월 평균"
-                        : item.baseline_type === "RECENT_90D"
-                        ? "최근 90일 평균"
-                        : "평월 기준"}
-                    </span>
+                    <span>{baselineAvgLabel}</span>
                     <span>{Math.round(item.avg_30d_volume_kg).toLocaleString()} kg</span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
@@ -294,25 +315,31 @@ export default function SeasonalRankingList({
                     {Math.round(item.today_price_per_kg).toLocaleString()}
                     <span className="ml-0.5 text-[10px] font-semibold">원</span>
                   </span>
-                  <span
-                    className={`mt-0.5 inline-flex items-center gap-0.5 text-[10px] font-bold ${
-                      item.price_change_pct <= 0
-                        ? theme.tw.priceDown
-                        : "text-rose-600"
-                    }`}
-                  >
-                    {item.price_change_pct <= 0 ? (
-                      <>
-                        <TrendingDown className="h-3 w-3" />
-                        평월 대비 {Math.abs(item.price_change_pct)}% 저렴
-                      </>
-                    ) : (
-                      <>
-                        <TrendingUp className="h-3 w-3" />
-                        평월 대비 +{item.price_change_pct}%
-                      </>
-                    )}
-                  </span>
+                  {isNewSmall ? (
+                    <span className="mt-0.5 text-[10px] font-semibold text-slate-500">
+                      오늘 출하 {Math.round(item.today_volume_kg).toLocaleString()} kg
+                    </span>
+                  ) : (
+                    <span
+                      className={`mt-0.5 inline-flex items-center gap-0.5 text-[10px] font-bold ${
+                        item.price_change_pct <= 0
+                          ? theme.tw.priceDown
+                          : "text-rose-600"
+                      }`}
+                    >
+                      {item.price_change_pct <= 0 ? (
+                        <>
+                          <TrendingDown className="h-3 w-3" />
+                          {baselineLabel} {Math.abs(item.price_change_pct)}% 저렴
+                        </>
+                      ) : (
+                        <>
+                          <TrendingUp className="h-3 w-3" />
+                          {baselineLabel} +{item.price_change_pct}%
+                        </>
+                      )}
+                    </span>
+                  )}
                 </div>
               </div>
 

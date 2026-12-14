@@ -1,5 +1,6 @@
 import { Activity, Bot, Flame, Sprout, TrendingUp } from "lucide-react";
 import { getCategoryTheme } from "../theme";
+import { getBaselineAvgLabel, getBaselineLabel } from "../utils/baseline";
 
 export default function SeasonalBriefingCard({
   seasonalData,
@@ -42,6 +43,12 @@ export default function SeasonalBriefingCard({
   const enteringTotal = entering_count ?? entering_species_count ?? 0;
   const totalTons = (total_today_volume_kg / 1000).toFixed(1);
   const avgTons = (total_avg_30d_volume_kg / 1000).toFixed(1);
+  const baselineType =
+    seasonalData.baseline_type ||
+    seasonalData.forecast_7d?.baseline_type ||
+    seasonalData.detections?.[0]?.baseline_type;
+  const baselineLabel = getBaselineLabel(baselineType);
+  const baselineAvgLabel = getBaselineAvgLabel(baselineType);
 
   return (
     <section
@@ -89,14 +96,19 @@ export default function SeasonalBriefingCard({
             </span>
           </div>
           <p className="mt-0.5 text-[10px] text-slate-400">
-            평월 일평균 {avgTons}톤 대비
+            {baselineAvgLabel} {avgTons}톤 기준
           </p>
         </div>
 
         <div className={`rounded-xl border px-3 py-2.5 ${theme.tw.briefingIndexBox}`}>
-          <p className={`text-[11px] font-medium ${theme.tw.briefingIndexLabel}`}>
-            전체 출하 지수
-          </p>
+          <div className="flex items-center justify-between gap-1">
+            <p className={`text-[11px] font-medium ${theme.tw.briefingIndexLabel}`}>
+              전체 출하 지수
+            </p>
+            <span className="rounded bg-slate-900/50 px-1.5 py-0.5 text-[9px] font-bold text-slate-300">
+              {baselineLabel}
+            </span>
+          </div>
           <div className="mt-0.5 flex items-center gap-1.5">
             <TrendingUp className={`h-4 w-4 ${theme.tw.iconText}`} />
             <span className={`text-xl font-extrabold ${theme.tw.briefingToneText}`}>
