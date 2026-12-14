@@ -7,7 +7,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import F, FloatField, Max, Sum
 
 from table_core.models import (
     AuctionRecord,
@@ -160,6 +160,7 @@ def compute_seasonal_baseline(
     grp_upto: pd.DataFrame,
     series_date: date,
     category_type: str,
+    yoy_override: Optional[tuple[float, float, int]] = None,
 ) -> tuple[float, float, str, int, bool]:
     """
     Compute seasonal baseline volume & price using:
@@ -167,30 +168,35 @@ def compute_seasonal_baseline(
     2nd priority: recent 90 days before series_date (RECENT_90D)
     Returns (avg_base_vol, avg_base_price, baseline_type, base_days_count, is_small_or_new).
     """
-    prev_year = series_date.year - 1
-    yoy_mask = grp_upto["auction_date"].apply(
-        lambda d: d.year == prev_year and d.month == series_date.month
-    )
-    yoy_df = grp_upto[yoy_mask]
-
-    if not yoy_df.empty:
-        base_df = yoy_df
+    if yoy_override is not None and yoy_override[2] > 0:
+        raw_base_vol, raw_base_price, base_days_count = yoy_override
         baseline_type = BASELINE_TYPE_YOY
     else:
-        hist_90_cut = series_date - timedelta(days=90)
-        base_df = grp_upto[
-            (grp_upto["auction_date"] < series_date)
-            & (grp_upto["auction_date"] >= hist_90_cut)
-        ]
-        if base_df.empty:
-            base_df = grp_upto[grp_upto["auction_date"] < series_date]
-        if base_df.empty:
-            base_df = grp_upto.tail(1)
-        baseline_type = BASELINE_TYPE_RECENT_90D
+        prev_year = series_date.year - 1
+        yoy_mask = grp_upto["auction_date"].apply(
+            lambda d: d.year == prev_year and d.month == series_date.month
+        )
+        yoy_df = grp_upto[yoy_mask]
 
-    base_days_count = int(len(base_df))
-    raw_base_vol = float(base_df["volume_kg"].mean()) if base_days_count > 0 else 0.0
-    raw_base_price = float(base_df["avg_price_per_kg"].mean()) if base_days_count > 0 else 0.0
+        if not yoy_df.empty:
+            base_days_count = int(len(yoy_df))
+            raw_base_vol = float(yoy_df["volume_kg"].mean())
+            raw_base_price = float(yoy_df["avg_price_per_kg"].mean())
+            baseline_type = BASELINE_TYPE_YOY
+        else:
+            hist_90_cut = series_date - timedelta(days=90)
+            base_df = grp_upto[
+                (grp_upto["auction_date"] < series_date)
+                & (grp_upto["auction_date"] >= hist_90_cut)
+            ]
+            if base_df.empty:
+                base_df = grp_upto[grp_upto["auction_date"] < series_date]
+            if base_df.empty:
+                base_df = grp_upto.tail(1)
+            base_days_count = int(len(base_df))
+            raw_base_vol = float(base_df["volume_kg"].mean()) if base_days_count > 0 else 0.0
+            raw_base_price = float(base_df["avg_price_per_kg"].mean()) if base_days_count > 0 else 0.0
+            baseline_type = BASELINE_TYPE_RECENT_90D
 
     min_vol_floor = BASELINE_MIN_VOLUME_KG.get(category_type, 20.0)
     is_small_or_new = (
@@ -454,7 +460,7 @@ def run_forecast_pipeline(
     """
     started = time.perf_counter()
     resolved_date = resolve_latest_auction_date(target_date)
-    window_start = resolved_date - timedelta(days=59)
+    window_start = resolved_date - timedelta(days=90)
 
     qs = AuctionRecord.objects.filter(
         auction_date__gte=window_start,
@@ -471,6 +477,44 @@ def run_forecast_pipeline(
     )
     if market_ids:
         qs = qs.filter(market_id__in=market_ids)
+
+    # Lightweight SQL aggregation for previous-year daily series (YOY_SAME_MONTH lookup)
+    yoy_start = date(resolved_date.year - 1, 1, 1)
+    yoy_end = date(resolved_date.year - 1, 12, 31)
+    yoy_qs = (
+        AuctionRecord.objects.filter(
+            auction_date__gte=yoy_start,
+            auction_date__lte=yoy_end,
+            is_outlier=False,
+        )
+        .values("market_id", "category_type", "item_name", "auction_date")
+        .annotate(
+            vol_sum=Sum("volume_kg"),
+            rev_sum=Sum(F("volume_kg") * F("avg_price_per_kg"), output_field=FloatField()),
+        )
+    )
+    if market_ids:
+        yoy_qs = yoy_qs.filter(market_id__in=market_ids)
+
+    yoy_acc: dict[tuple[int, str, str, int, int], list[float]] = {}
+    for yr_row in yoy_qs:
+        d = yr_row["auction_date"]
+        v = float(yr_row["vol_sum"] or 0.0)
+        rev = float(yr_row["rev_sum"] or 0.0)
+        if v <= 0:
+            continue
+        p = rev / v
+        k = (yr_row["market_id"], yr_row["category_type"], yr_row["item_name"], d.year, d.month)
+        bucket = yoy_acc.setdefault(k, [0.0, 0.0, 0])
+        bucket[0] += v
+        bucket[1] += p
+        bucket[2] += 1
+
+    yoy_lookup: dict[tuple[int, str, str, int, int], tuple[float, float, int]] = {
+        k: (vals[0] / vals[2], vals[1] / vals[2], int(vals[2]))
+        for k, vals in yoy_acc.items()
+        if vals[2] > 0
+    }
 
     rows = list(qs)
     if not rows:
@@ -543,8 +587,14 @@ def run_forecast_pipeline(
         series_date = today_row["auction_date"].iloc[-1]
 
         series_count += 1
+        yoy_key = (market_id, cat, item_name, series_date.year - 1, series_date.month)
         avg_30_vol, avg_30_price, baseline_type, _base_days, is_small_or_new = (
-            compute_seasonal_baseline(grp_upto, series_date, cat)
+            compute_seasonal_baseline(
+                grp_upto,
+                series_date,
+                cat,
+                yoy_override=yoy_lookup.get(yoy_key),
+            )
         )
 
         today_vol = float(today_row["volume_kg"].iloc[-1])
