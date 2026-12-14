@@ -51,7 +51,9 @@ PRICE_GOOD = "단가안정(가성비최고)"
 PRICE_HIGH = "단가상승"
 PRICE_NORMAL = "보통"
 
-USE_SEA_TEMP_FEATURES = os.getenv("USE_SEA_TEMP_FEATURES", "true").strip().lower() in (
+# Disabled by default after empirical 7-day validation showed MAE/RMSE degradation;
+# set USE_SEA_TEMP_FEATURES=true to re-enable sea-temp ML input features.
+USE_SEA_TEMP_FEATURES = os.getenv("USE_SEA_TEMP_FEATURES", "false").strip().lower() in (
     "1",
     "true",
     "yes",
@@ -565,9 +567,7 @@ def run_forecast_pipeline(
     }
 
     include_sea_temp = USE_SEA_TEMP_FEATURES if use_sea_temp is None else use_sea_temp
-    market_station_map, station_temps = (
-        _load_sea_temp_lookup() if include_sea_temp else ({}, {})
-    )
+    market_station_map, station_temps = _load_sea_temp_lookup()
     scaler, vol_model, price_model, model_name = _train_neural_forecasters(
         series_groups,
         market_station_map=market_station_map,
@@ -633,11 +633,11 @@ def run_forecast_pipeline(
         temp_dict = station_temps.get(st_code, {}) if st_code else {}
         d0_sea_feats = (
             compute_sea_temp_features_for_date(temp_dict, series_date)
-            if include_sea_temp
+            if is_mapped_station and temp_dict
             else None
         )
 
-        for step in range(1, 8):
+        for step in range(1, 11):
             f_date = series_date + timedelta(days=step)
             wd = f_date.weekday()
             sin_wd = math.sin(2.0 * math.pi * wd / 7.0)
