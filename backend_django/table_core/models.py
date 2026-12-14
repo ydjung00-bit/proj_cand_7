@@ -73,14 +73,13 @@ class AuctionRecord(models.Model):
         max_length=20,
         choices=CategoryType.choices,
         default=CategoryType.SEAFOOD,
-        db_index=True,
     )
-    item_name = models.CharField("품목명", max_length=60, db_index=True)
-    origin_region = models.CharField("산지", max_length=80, db_index=True)
+    item_name = models.CharField("품목명", max_length=60)
+    origin_region = models.CharField("산지", max_length=80)
     volume_kg = models.FloatField("출하량 (kg)")
     avg_price_per_kg = models.FloatField("kg당 평균 경락가 (원)")
     auction_date = models.DateField("경매일자", db_index=True)
-    is_outlier = models.BooleanField("이상치 격리 여부", default=False, db_index=True)
+    is_outlier = models.BooleanField("이상치 격리 여부", default=False)
 
     class Meta:
         verbose_name = "경매 출하 시계열"
@@ -100,12 +99,8 @@ class AuctionRecord(models.Model):
         ]
         indexes = [
             models.Index(
-                fields=["market", "category_type", "item_name", "auction_date"],
-                name="idx_auc_mkt_cat_item_dt",
-            ),
-            models.Index(
-                fields=["item_name", "auction_date", "origin_region"],
-                name="idx_auc_item_dt_origin",
+                fields=["item_name", "auction_date"],
+                name="idx_auc_item_dt",
             ),
         ]
 
@@ -295,3 +290,28 @@ class SeaTemperatureRecord(models.Model):
     def __str__(self) -> str:
         flag = " [결측]" if self.is_missing else ""
         return f"{self.station_name or self.station_code} {self.obs_date}: {self.avg_temp_c:.1f}℃{flag}"
+
+
+class BackfillCheckpoint(models.Model):
+    STATUS_SUCCESS = "SUCCESS"
+    STATUS_EMPTY_HOLIDAY = "EMPTY_HOLIDAY"
+    STATUS_ERROR = "ERROR"
+    STATUS_RATE_LIMITED = "RATE_LIMITED"
+
+    source = models.CharField("데이터 출처", max_length=16, db_index=True)
+    target_date = models.DateField("대상 일자", db_index=True)
+    status = models.CharField("상태", max_length=24, db_index=True)
+    raw_rows = models.PositiveIntegerField("원본 수신 건수", default=0)
+    upserted_rows = models.PositiveIntegerField("적재 건수", default=0)
+    outliers_excluded = models.PositiveIntegerField("수집 시 제외 건수", default=0)
+    error_message = models.TextField("오류 메시지", blank=True, default="")
+    updated_at = models.DateTimeField("갱신 일시", auto_now=True)
+
+    class Meta:
+        verbose_name = "과거 데이터 백필 진행 상태"
+        verbose_name_plural = "8. 과거 데이터 백필 진행 상태"
+        ordering = ["source", "target_date"]
+        unique_together = [("source", "target_date")]
+
+    def __str__(self) -> str:
+        return f"[{self.source}] {self.target_date} -> {self.status} ({self.upserted_rows}건)"

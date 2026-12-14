@@ -5,10 +5,15 @@ from django.test import TestCase
 
 from table_core.models import (
     AuctionRecord,
+    BackfillCheckpoint,
     CategoryType,
     Market,
     MarketType,
     SeasonalPrediction,
+)
+from table_core.services.backfill_service import (
+    backfill_source_range,
+    ingest_mof_csv_bytes,
 )
 from table_core.services.origin_matcher import trace_top_origin
 from table_core.services.predictor import (
@@ -21,8 +26,10 @@ from table_core.services.sea_temp_sync import (
     map_markets_to_tide_stations,
 )
 from table_core.services.public_data_sync import (
+    ApiRateLimitError,
     OUTLIER_HIGH_RATIO,
     OUTLIER_LOW_RATIO,
+    _safe_get_json,
     filter_outliers,
     flag_db_outliers,
     sync_mof_auctions,
@@ -482,3 +489,138 @@ class SeaTemperatureFeatureTests(TestCase):
             is_mapped_station=False,
         )
         self.assertNotIn("인근 해수온", unmapped_msg)
+
+
+class BackfillResumableTests(TestCase):
+    def setUp(self):
+        self.market = Market.objects.create(
+            id=301,
+            name="통영수협위판장_백필",
+            short_name="통영_백필",
+            market_type=MarketType.SEAFOOD,
+            region="경남",
+            address="경남 통영시",
+            lat=34.8414,
+            lon=128.4256,
+            external_code="351001",
+            data_source="MOF_SUHYUP",
+        )
+
+    def test_backfill_skips_completed_and_distinguishes_holiday_vs_error(self):
+        BackfillCheckpoint.objects.create(
+            source="MOF",
+            target_date=date(2025, 1, 1),
+            status=BackfillCheckpoint.STATUS_SUCCESS,
+            raw_rows=10,
+            upserted_rows=1,
+        )
+
+        def fake_sync(days=1, base_date=None, **kwargs):
+            if base_date == date(2025, 1, 2):
+                return {"raw_rows": 0, "upserted": 0, "outliers_excluded": 0}
+            if base_date == date(2025, 1, 3):
+                raise RuntimeError("temporary network failure")
+            return {"raw_rows": 5, "upserted": 2, "outliers_excluded": 0}
+
+        with patch(
+            "table_core.services.backfill_service.sync_mof_auctions",
+            side_effect=fake_sync,
+        ):
+            res = backfill_source_range(
+                source="MOF",
+                start_date=date(2025, 1, 1),
+                end_date=date(2025, 1, 4),
+                run_post_filter=False,
+            )
+
+        self.assertEqual(res["skipped_days"], 1)
+        self.assertEqual(res["empty_holiday_days"], 1)
+        self.assertEqual(res["success_days"], 1)
+        self.assertEqual(len(res["error_days"]), 1)
+        self.assertEqual(res["error_days"][0]["date"], "2025-01-03")
+        self.assertIsNone(res["post_filter"])
+        self.assertEqual(
+            BackfillCheckpoint.objects.get(source="MOF", target_date=date(2025, 1, 2)).status,
+            BackfillCheckpoint.STATUS_EMPTY_HOLIDAY,
+        )
+        self.assertEqual(
+            BackfillCheckpoint.objects.get(source="MOF", target_date=date(2025, 1, 3)).status,
+            BackfillCheckpoint.STATUS_ERROR,
+        )
+
+    def test_backfill_stops_cleanly_on_rate_limit_and_skips_mid_run_post_filter(self):
+        calls = []
+
+        def fake_sync(days=1, base_date=None, **kwargs):
+            calls.append((base_date, kwargs.get("run_post_filter")))
+            if base_date == date(2025, 1, 2):
+                raise ApiRateLimitError("429 quota exceeded")
+            return {"raw_rows": 3, "upserted": 1, "outliers_excluded": 0}
+
+        with patch(
+            "table_core.services.backfill_service.sync_mof_auctions",
+            side_effect=fake_sync,
+        ), patch(
+            "table_core.services.backfill_service.flag_db_outliers"
+        ) as mock_post:
+            res = backfill_source_range(
+                source="MOF",
+                start_date=date(2025, 1, 1),
+                end_date=date(2025, 1, 3),
+                run_post_filter=False,
+            )
+
+        mock_post.assert_not_called()
+        self.assertEqual(res["stopped_reason"], "RATE_LIMITED")
+        self.assertEqual(res["resume_from"], "2025-01-02")
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(calls[0][1])
+        self.assertEqual(
+            BackfillCheckpoint.objects.get(source="MOF", target_date=date(2025, 1, 2)).status,
+            BackfillCheckpoint.STATUS_RATE_LIMITED,
+        )
+
+    def test_safe_get_json_raises_rate_limit_error_on_429(self):
+        class FakeResp:
+            status_code = 429
+            text = "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR"
+
+        with patch(
+            "table_core.services.public_data_sync.requests.get",
+            return_value=FakeResp(),
+        ):
+            with self.assertRaises(ApiRateLimitError):
+                _safe_get_json("https://example.com", {"serviceKey": "secret"})
+
+    def test_ingest_mof_csv_applies_unit_price_outliers_and_skips_checkpoint(self):
+        BackfillCheckpoint.objects.create(
+            source="MOF",
+            target_date=date(2026, 10, 22),
+            status=BackfillCheckpoint.STATUS_SUCCESS,
+            raw_rows=1,
+            upserted_rows=1,
+        )
+        csv_text = (
+            '"위판일자","산지조합코드","산지조합명","위판장코드","위판장명","수산물표준코드","수산물표준코드명","어종상태코드","어종상태명","상품규격명","상품단위명","수량","물량(킬로그램)","최고가","최저가","평균가","총 판매액","데이터기준일자"\n'
+            '"2026-10-22","351","통영수산업협동조합","351001","견유위판장","1","굴(참굴)","10","활어","상","상자","1","1000","8000","8000","8000","8000000","2026-10-31"\n'
+            '"2026-10-23","351","통영수산업협동조합","351001","견유위판장","1","굴(참굴)","10","활어","상","상자","1","10495","84170","84170","84170","88335800","2026-10-31"\n'
+            '"2026-10-23","351","통영수산업협동조합","351001","견유위판장","1","굴(참굴)","10","활어","상","상자","1","10000","82000","82000","82000","82000000","2026-10-31"\n'
+            '"2026-10-23","351","통영수산업협동조합","351001","견유위판장","1","굴(참굴)","10","활어","상","상자","1","10000","80000","80000","80000","80000000","2026-10-31"\n'
+            '"2026-10-23","351","통영수산업협동조합","351001","견유위판장","1","굴(참굴)","10","활어","상","상자","1","10000","81000","81000","81000","81000000","2026-10-31"\n'
+            '"2026-10-23","351","통영수산업협동조합","351001","도천위판장","1","굴(참굴)","10","활어","상","상자","1","14000","2500","2500","2500","3500000","2026-10-31"\n'
+        )
+        res = ingest_mof_csv_bytes(
+            csv_text.encode("cp949"),
+            start_date=date(2026, 10, 22),
+            end_date=date(2026, 10, 23),
+        )
+        self.assertEqual(res["skipped_days"], 1)
+        self.assertEqual(res["success_days"], 1)
+        self.assertEqual(res["total_outliers_excluded"], 1)
+        rec = AuctionRecord.objects.get(
+            market=self.market,
+            item_name="굴",
+            auction_date=date(2026, 10, 23),
+        )
+        self.assertEqual(rec.volume_kg, 40495.0)
+        self.assertAlmostEqual(rec.avg_price_per_kg, 8182.14, places=1)

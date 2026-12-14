@@ -130,14 +130,26 @@ def _extract_region(addr: str) -> str:
     return "기타"
 
 
+class ApiRateLimitError(RuntimeError):
+    """Raised when public data API daily traffic quota is exceeded (HTTP 429 / code 22)."""
+
+
 def _safe_get_json(url: str, query: dict[str, Any], timeout: int = 25, retries: int = 3) -> dict[str, Any]:
     """Perform GET with retries and raise sanitized errors (never leaking serviceKey in logs)."""
     last_err = ""
     for attempt in range(retries):
         try:
             resp = requests.get(url, params=query, timeout=timeout)
+            if resp.status_code == 429 or "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR" in resp.text:
+                raise ApiRateLimitError(f"일일 서비스 요청제한 횟수 초과 ({url})")
             resp.raise_for_status()
-            return resp.json()
+            data = resp.json()
+            cmm = (data.get("OpenAPI_ServiceResponse") or {}).get("cmmMsgHeader") or {}
+            if str(cmm.get("returnReasonCode", "")) == "22":
+                raise ApiRateLimitError(f"일일 서비스 요청제한 횟수 초과 ({url})")
+            return data
+        except ApiRateLimitError:
+            raise
         except (requests.RequestException, ValueError) as exc:
             last_err = re.sub(r"serviceKey=[^&\s]+", "serviceKey=***", str(exc))
             if attempt + 1 < retries:
@@ -530,11 +542,61 @@ def flag_db_outliers(
     }
 
 
+def _bulk_upsert_auction_rows(
+    rows_map: dict[tuple[int, str, str, date, str], tuple[float, float]],
+) -> int:
+    """Bulk-upsert aggregated AuctionRecord rows in 1 SELECT + bulk_create/bulk_update."""
+    if not rows_map:
+        return 0
+    mkt_ids = {k[0] for k in rows_map}
+    dates = {k[3] for k in rows_map}
+    with transaction.atomic():
+        existing_qs = AuctionRecord.objects.filter(
+            market_id__in=mkt_ids, auction_date__in=dates
+        )
+        existing_by_key = {
+            (r.market_id, r.category_type, r.item_name, r.auction_date, r.origin_region): r
+            for r in existing_qs
+        }
+        to_create: list[AuctionRecord] = []
+        to_update: list[AuctionRecord] = []
+        for key, (vol_kg, avg_price) in rows_map.items():
+            m_id, cat_type, item_name, auc_dt, origin = key
+            existing = existing_by_key.get(key)
+            if existing is not None:
+                existing.volume_kg = vol_kg
+                existing.avg_price_per_kg = avg_price
+                existing.is_outlier = False
+                to_update.append(existing)
+            else:
+                to_create.append(
+                    AuctionRecord(
+                        market_id=m_id,
+                        category_type=cat_type,
+                        item_name=item_name,
+                        auction_date=auc_dt,
+                        origin_region=origin,
+                        volume_kg=vol_kg,
+                        avg_price_per_kg=avg_price,
+                        is_outlier=False,
+                    )
+                )
+        if to_create:
+            AuctionRecord.objects.bulk_create(to_create, batch_size=1000)
+        if to_update:
+            AuctionRecord.objects.bulk_update(
+                to_update, ["volume_kg", "avg_price_per_kg", "is_outlier"], batch_size=1000
+            )
+    return len(rows_map)
+
+
 def sync_mof_auctions(
     days: int = 3,
     base_date: Optional[date] = None,
     max_pages: int = 60,
+    num_of_rows: int = 100,
     run_post_filter: bool = True,
+    db_prices: Optional[dict[str, list[float]]] = None,
 ) -> dict[str, Any]:
     """Sync MOF Suhyup consignment sales into AuctionRecord for matched markets."""
     anchor = base_date or date.today()
@@ -542,7 +604,8 @@ def sync_mof_auctions(
         Market.objects.filter(market_type__in=[MarketType.SEAFOOD, MarketType.ALL])
     )
     by_code = {m.external_code: m for m in markets if m.external_code}
-    db_prices = _load_db_prices_by_item()
+    if db_prices is None:
+        db_prices = _load_db_prices_by_item()
 
     raw_rows = 0
     outliers_excluded = 0
@@ -551,7 +614,7 @@ def sync_mof_auctions(
 
     for offset in range(days):
         target_dt = anchor - timedelta(days=offset)
-        items = fetch_mof_sales_for_date(target_dt, max_pages=max_pages)
+        items = fetch_mof_sales_for_date(target_dt, num_of_rows=num_of_rows, max_pages=max_pages)
         raw_rows += len(items)
         clean_items = filter_outliers(items, db_prices=db_prices)
         outliers_excluded += len(items) - len(clean_items)
@@ -594,28 +657,17 @@ def sync_mof_auctions(
         if not grouped:
             continue
 
-        with transaction.atomic():
-            for (market_id, item_name, auc_dt, origin), (
-                total_wt,
-                total_amt,
-            ) in grouped.items():
-                avg_price = round(total_amt / total_wt, 2)
-                AuctionRecord.objects.update_or_create(
-                    market_id=market_id,
-                    category_type=CategoryType.SEAFOOD,
-                    item_name=item_name,
-                    auction_date=auc_dt,
-                    origin_region=origin,
-                    defaults={
-                        "volume_kg": round(total_wt, 2),
-                        "avg_price_per_kg": avg_price,
-                        "is_outlier": False,
-                    },
-                )
-                db_prices[item_name].append(avg_price)
-                upserted += 1
+        rows_map: dict[tuple[int, str, str, date, str], tuple[float, float]] = {}
+        for (market_id, item_name, auc_dt, origin), (total_wt, total_amt) in grouped.items():
+            avg_price = round(total_amt / total_wt, 2)
+            rows_map[(market_id, CategoryType.SEAFOOD, item_name, auc_dt, origin)] = (
+                round(total_wt, 2),
+                avg_price,
+            )
+            db_prices[item_name].append(avg_price)
+        upserted += _bulk_upsert_auction_rows(rows_map)
 
-    post_filter = flag_db_outliers() if run_post_filter else None
+    post_filter = flag_db_outliers() if run_post_filter else None if run_post_filter else None
     return {
         "days": days,
         "raw_rows": raw_rows,
@@ -715,6 +767,9 @@ def sync_at_auctions(
     base_date: Optional[date] = None,
     max_pages: int = 2,
     max_markets: Optional[int] = None,
+    num_of_rows: int = 100,
+    run_post_filter: bool = True,
+    db_prices: Optional[dict[str, list[float]]] = None,
 ) -> dict[str, int]:
     """Sync aT katSale/trades into AuctionRecord for linked AGRI/ALL markets."""
     anchor = base_date or (date.today() - timedelta(days=1))
@@ -730,7 +785,8 @@ def sync_at_auctions(
     raw_rows = 0
     outliers_excluded = 0
     upserted = 0
-    db_prices = _load_db_prices_by_item()
+    if db_prices is None:
+        db_prices = _load_db_prices_by_item()
 
     tasks = [
         (market, anchor - timedelta(days=offset))
@@ -741,7 +797,7 @@ def sync_at_auctions(
     def _fetch_pair(pair: tuple[Market, date]) -> tuple[Market, date, list[dict[str, Any]]]:
         mkt, dt = pair
         return mkt, dt, fetch_at_trades_for_market_date(
-            mkt.external_code, dt, max_pages=max_pages
+            mkt.external_code, dt, num_of_rows=num_of_rows, max_pages=max_pages
         )
 
     fetched_batches: list[tuple[Market, date, list[dict[str, Any]]]] = []
@@ -758,9 +814,7 @@ def sync_at_auctions(
         clean_items = filter_outliers(kg_items, db_prices=db_prices)
         outliers_excluded += len(kg_items) - len(clean_items)
 
-        grouped: dict[tuple[str, str, date, str], list[float]] = defaultdict(
-            lambda: [0.0, 0.0]
-        )
+        grouped: dict[tuple[str, str, date], list[Any]] = {}
         for item in clean_items:
             wt_kg = _parse_positive_float(item.get("unit_tot_qty"))
             tot_prc = _parse_positive_float(item.get("totprc"))
@@ -778,35 +832,31 @@ def sync_at_auctions(
             if cat_type not in market.supported_categories:
                 continue
 
-            origin = str(item.get("plor_nm") or "").strip() or f"{market.region} 산지"
-            key = (cat_type, item_name, target_dt, origin[:80])
-            grouped[key][0] += wt_kg
-            grouped[key][1] += tot_prc
+            origin = (str(item.get("plor_nm") or "").strip() or f"{market.region} 산지")[:80]
+            key = (cat_type, item_name, target_dt)
+            entry = grouped.get(key)
+            if entry is None:
+                grouped[key] = [wt_kg, tot_prc, {origin: wt_kg}]
+            else:
+                entry[0] += wt_kg
+                entry[1] += tot_prc
+                entry[2][origin] = entry[2].get(origin, 0.0) + wt_kg
 
         if not grouped:
             continue
 
-        with transaction.atomic():
-            for (cat_type, item_name, auc_dt, origin), (
-                total_wt,
-                total_amt,
-            ) in grouped.items():
-                AuctionRecord.objects.update_or_create(
-                    market=market,
-                    category_type=cat_type,
-                    item_name=item_name,
-                    auction_date=auc_dt,
-                    origin_region=origin,
-                    defaults={
-                        "volume_kg": round(total_wt, 2),
-                        "avg_price_per_kg": round(total_amt / total_wt, 2),
-                        "is_outlier": False,
-                    },
-                )
-                db_prices[item_name].append(round(total_amt / total_wt, 2))
-                upserted += 1
+        rows_map: dict[tuple[int, str, str, date, str], tuple[float, float]] = {}
+        for (cat_type, item_name, auc_dt), (total_wt, total_amt, orig_vols) in grouped.items():
+            top_origin = max(orig_vols.items(), key=lambda kv: kv[1])[0]
+            avg_price = round(total_amt / total_wt, 2)
+            rows_map[(market.id, cat_type, item_name, auc_dt, top_origin)] = (
+                round(total_wt, 2),
+                avg_price,
+            )
+            db_prices[item_name].append(avg_price)
+        upserted += _bulk_upsert_auction_rows(rows_map)
 
-    post_filter = flag_db_outliers()
+    post_filter = flag_db_outliers() if run_post_filter else None
     return {
         "markets": len(markets),
         "days": days,

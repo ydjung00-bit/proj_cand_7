@@ -703,8 +703,8 @@ def forecast_price_trends(request):
             }
         )
 
-    # 30-day (or `days`) actual history anchored to this item's own latest auction date
-    hist_start = item_ref_date - timedelta(days=days - 1)
+    # Symmetric past `days` actual history anchored to this item's own latest auction date
+    hist_start = item_ref_date - timedelta(days=days)
     hist_records = list(
         AuctionRecord.objects.filter(
             market_id=market.id,
@@ -736,34 +736,53 @@ def forecast_price_trends(request):
     daily_series: list[dict] = []
     prev_price: Optional[int] = None
 
-    for d in sorted(daily_hist.keys()):
-        vol_sum, price_weighted = daily_hist[d]
-        price_val = round(price_weighted / vol_sum) if vol_sum > 0 else 0
-        min_val = round(daily_min.get(d, price_val))
-        max_val = round(daily_max.get(d, price_val))
-        chg_pct = (
-            round(((price_val - prev_price) / prev_price) * 100, 2)
-            if prev_price and prev_price > 0
-            else 0.0
-        )
-        prev_price = price_val
-        offset = (d - item_ref_date).days
-        daily_series.append(
-            {
-                "date": d.isoformat(),
-                "label": f"{d.month}/{d.day}({WEEKDAY_KO[d.weekday()]})" if offset != 0 else "기준일",
-                "day_offset": offset,
-                "min_price": min_val,
-                "avg_price": price_val,
-                "max_price": max_val,
-                "actual_price": price_val,
-                "predicted_price": price_val if offset == 0 else None,
-                "avg_30d_price": avg_30d_price,
-                "volume_kg": round(vol_sum, 1),
-                "daily_change_pct": chg_pct,
-                "is_forecast": False,
-            }
-        )
+    for offset in range(-days, 1):
+        d = item_ref_date + timedelta(days=offset)
+        lbl = f"{d.month}/{d.day}({WEEKDAY_KO[d.weekday()]})" if offset != 0 else "기준일"
+        if d in daily_hist:
+            vol_sum, price_weighted = daily_hist[d]
+            price_val = round(price_weighted / vol_sum) if vol_sum > 0 else 0
+            min_val = round(daily_min.get(d, price_val))
+            max_val = round(daily_max.get(d, price_val))
+            chg_pct = (
+                round(((price_val - prev_price) / prev_price) * 100, 2)
+                if prev_price and prev_price > 0
+                else 0.0
+            )
+            prev_price = price_val
+            daily_series.append(
+                {
+                    "date": d.isoformat(),
+                    "label": lbl,
+                    "day_offset": offset,
+                    "min_price": min_val,
+                    "avg_price": price_val,
+                    "max_price": max_val,
+                    "actual_price": price_val,
+                    "predicted_price": price_val if offset == 0 else None,
+                    "avg_30d_price": avg_30d_price,
+                    "volume_kg": round(vol_sum, 1),
+                    "daily_change_pct": chg_pct,
+                    "is_forecast": False,
+                }
+            )
+        else:
+            daily_series.append(
+                {
+                    "date": d.isoformat(),
+                    "label": lbl,
+                    "day_offset": offset,
+                    "min_price": None,
+                    "avg_price": None,
+                    "max_price": None,
+                    "actual_price": None,
+                    "predicted_price": None,
+                    "avg_30d_price": avg_30d_price,
+                    "volume_kg": None,
+                    "daily_change_pct": None,
+                    "is_forecast": False,
+                }
+            )
 
     # D+1 ~ D+7 DL predictions + D+8 ~ D+days weekly-periodic continuation
     future_preds = future_by_item.get(selected_item, [])

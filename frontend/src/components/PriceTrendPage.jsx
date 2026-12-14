@@ -429,7 +429,7 @@ export default function PriceTrendPage({
                     stroke="#f59e0b"
                     strokeWidth={2.5}
                     dot={{ r: 2.5, fill: "#f59e0b" }}
-                    connectNulls={false}
+                    connectNulls
                     name="실측 경락가"
                   />
                   <Line
@@ -515,7 +515,7 @@ export default function PriceTrendPage({
                           {row.min_price != null ? `${Number(row.min_price).toLocaleString()}원` : "-"}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-extrabold text-slate-900">
-                          {Number(avgP || 0).toLocaleString()}원
+                          {avgP != null ? `${Number(avgP).toLocaleString()}원` : "-"}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-rose-700">
                           {row.max_price != null ? `${Number(row.max_price).toLocaleString()}원` : "-"}
@@ -529,10 +529,14 @@ export default function PriceTrendPage({
                               : "text-slate-400"
                           }`}
                         >
-                          {row.daily_change_pct > 0 ? `+${row.daily_change_pct}%` : `${row.daily_change_pct}%`}
+                          {row.daily_change_pct != null
+                            ? row.daily_change_pct > 0
+                              ? `+${row.daily_change_pct}%`
+                              : `${row.daily_change_pct}%`
+                            : "-"}
                         </td>
                         <td className="px-3 py-2 text-right text-slate-600">
-                          {Math.round(row.volume_kg || 0).toLocaleString()} kg
+                          {row.volume_kg != null ? `${Math.round(row.volume_kg).toLocaleString()} kg` : "-"}
                         </td>
                       </tr>
                     );
