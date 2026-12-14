@@ -87,11 +87,11 @@ function PriceTrendTooltip({ active, payload }) {
 }
 
 const PERIOD_OPTIONS = [
-  { days: 14, label: "±14일", unit: "14일" },
-  { days: 30, label: "±30일", unit: "30일" },
-  { days: 90, label: "±3개월", unit: "3개월" },
-  { days: 180, label: "±6개월", unit: "6개월" },
-  { days: 365, label: "±1년", unit: "1년" },
+  { days: 14, label: "14일", unit: "14일" },
+  { days: 30, label: "30일", unit: "30일" },
+  { days: 90, label: "3개월", unit: "3개월" },
+  { days: 180, label: "6개월", unit: "6개월" },
+  { days: 365, label: "1년", unit: "1년" },
 ];
 
 export default function PriceTrendPage({
@@ -239,7 +239,7 @@ export default function PriceTrendPage({
                 딥러닝 출하단기예측 · 일일 가격변동 추이
               </h2>
               <p className="text-xs text-slate-500">
-                기준일 중심 전·후 {periodUnit}(±{periodUnit}) 실측 경락가와 AI 시계열 예측 단가를 비교합니다.
+                과거 {periodUnit} 실측 시장가격과 향후 10일 AI 예측 단가를 비교합니다.
               </p>
             </div>
           </div>
@@ -472,7 +472,7 @@ export default function PriceTrendPage({
 
           <div className="rounded-2xl border border-cyan-200 bg-cyan-50/40 p-4 shadow-sm">
             <div className="flex items-center justify-between text-xs font-semibold text-cyan-800">
-              <span>DL 향후 {periodUnit} 예측 최저가</span>
+              <span>DL 향후 10일 예측 최저가</span>
               <TrendingDown className="h-4 w-4 text-cyan-600" />
             </div>
             <div className="mt-1.5 text-2xl font-black text-cyan-900">
@@ -512,7 +512,7 @@ export default function PriceTrendPage({
                 {data?.market?.short_name || "-"} · {theme.emoji} {data?.selected_item || "-"} 일일 경락가 · 출하량 변동 추이
               </h3>
               <p className="text-xs text-slate-500">
-                실선(주황): 과거 {periodUnit} 실측 경락가 · 점선(남색): 향후 {periodUnit} AI 예측 단가 · 영역(청록): 출하량 (kg) · 회색 점선: 30일 평균가
+                실선(주황): 과거 {periodUnit} 실측 경락가 · 점선(남색): 향후 10일 AI 예측 단가 · 영역(청록): 출하량 (kg) · 회색 점선: 30일 평균가
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600">

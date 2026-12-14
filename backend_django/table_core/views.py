@@ -794,8 +794,9 @@ def forecast_price_trends(request):
                 }
             )
 
-    # D+1 ~ D+7 DL predictions + D+8 ~ D+days weekly-periodic continuation
-    future_preds = future_by_item.get(selected_item, [])
+    # D+1 ~ D+7 DL predictions + D+8 ~ D+10 continuation (price forecast fixed at 10 days)
+    forecast_days = 10
+    future_preds = [fp for fp in future_by_item.get(selected_item, []) if fp.day_offset <= forecast_days]
     base_avg_vol = float(selected_pred.avg_30d_volume_kg) if selected_pred else 0.0
     base_avg_price = float(avg_30d_price) if avg_30d_price > 0 else float(prev_price or 0)
     seed_week: list[tuple[float, float]] = []
@@ -832,7 +833,7 @@ def forecast_price_trends(request):
     if not seed_week and prev_price:
         seed_week = [(float(prev_price), base_avg_vol or 100.0)]
 
-    for step in range(last_offset + 1, days + 1):
+    for step in range(last_offset + 1, forecast_days + 1):
         ref_p, ref_v = seed_week[(step - 1) % len(seed_week)]
         decay = 0.88 ** max(step - last_offset, 1)
         ext_p = round((base_avg_price + (ref_p - base_avg_price) * decay) / 10.0) * 10
