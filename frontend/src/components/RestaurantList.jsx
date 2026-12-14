@@ -153,15 +153,22 @@ export default function RestaurantList({
               >
                 {/* Seasonal Match Banner */}
                 <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      rest.is_seasonal_match
-                        ? `bg-gradient-to-r ${theme.tw.matchBanner}`
-                        : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    {rest.match_rank_label}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {rest.is_pinned && (
+                      <span className="inline-flex items-center rounded-full bg-cyan-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-sm">
+                        📌 제철 우선 추천
+                      </span>
+                    )}
+                    <span
+                      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        rest.is_seasonal_match
+                          ? `bg-gradient-to-r ${theme.tw.matchBanner}`
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {rest.match_rank_label}
+                    </span>
+                  </div>
                   <span className="inline-flex items-center gap-0.5 text-xs font-extrabold text-amber-500">
                     <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
                     <span className="text-slate-900">{rest.rating.toFixed(1)}</span>

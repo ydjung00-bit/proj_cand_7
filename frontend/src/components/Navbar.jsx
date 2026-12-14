@@ -27,6 +27,7 @@ export default function Navbar({
   activeCategory,
   activeView = "dashboard",
   onTogglePriceTrends,
+  onToggleAdmin,
   isMarketFavorited = false,
   onToggleFavoriteMarket,
   alerts = [],
@@ -206,16 +207,19 @@ export default function Navbar({
             <span>일일 가격 추이</span>
           </button>
 
-          <a
-            href={adminHref}
-            target="_blank"
-            rel="noreferrer"
-            title="Django Admin 백오피스 (admin / agrisea2026!)"
-            className="hidden items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:bg-slate-800 hover:text-white lg:inline-flex"
+          <button
+            type="button"
+            onClick={onToggleAdmin}
+            title="관리자 운영 대시보드"
+            className={`hidden items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition lg:inline-flex ${
+              activeView === "admin"
+                ? "border-cyan-400 bg-cyan-600 text-white shadow-sm"
+                : "border-slate-700 bg-slate-800/80 text-slate-300 hover:border-slate-500 hover:bg-slate-800 hover:text-white"
+            }`}
           >
-            <ShieldCheck className={`h-3.5 w-3.5 ${theme.tw.iconText}`} />
+            <ShieldCheck className={`h-3.5 w-3.5 ${activeView === "admin" ? "text-white" : theme.tw.iconText}`} />
             <span>Admin</span>
-          </a>
+          </button>
 
           <button
             type="button"

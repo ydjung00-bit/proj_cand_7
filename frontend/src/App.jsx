@@ -17,6 +17,14 @@ import {
   generateLlmRecipe,
   triggerBatchDetection,
 } from "./api/client";
+import {
+  buildItemOverrideKey,
+  buildLlmOverrideKey,
+  getHiddenItemsMap,
+  getLlmOverridesMap,
+  getPlaceOverridesMap,
+} from "./api/adminService";
+import AdminPage from "./components/AdminPage";
 import AlertRuleModal from "./components/AlertRuleModal";
 import CategoryTab from "./components/CategoryTab";
 import DirectFarmCard from "./components/DirectFarmCard";
@@ -81,9 +89,12 @@ function writeSwrCache(key, value) {
 }
 
 export default function App() {
-  const [activeView, setActiveView] = useState(() =>
-    window.location.hash === "#price-trends" ? "price-trends" : "dashboard"
-  );
+  const [activeView, setActiveView] = useState(() => {
+    if (window.location.hash === "#price-trends") return "price-trends";
+    if (window.location.hash === "#admin") return "admin";
+    return "dashboard";
+  });
+  const [adminOverridesTick, setAdminOverridesTick] = useState(0);
   const [activeCategory, setActiveCategory] = useState("SEAFOOD");
   const [markets, setMarkets] = useState([]);
   const [selectedMarketId, setSelectedMarketId] = useState(null);
@@ -804,11 +815,27 @@ export default function App() {
     setActiveView("dashboard");
   }, []);
 
+  const openAdmin = useCallback(() => {
+    window.location.hash = "admin";
+    setActiveView("admin");
+  }, []);
+
+  const closeAdmin = useCallback(() => {
+    if (window.location.hash === "#admin") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    setActiveView("dashboard");
+  }, []);
+
   useEffect(() => {
     const onHashChange = () => {
-      setActiveView(
-        window.location.hash === "#price-trends" ? "price-trends" : "dashboard"
-      );
+      if (window.location.hash === "#price-trends") {
+        setActiveView("price-trends");
+      } else if (window.location.hash === "#admin") {
+        setActiveView("admin");
+      } else {
+        setActiveView("dashboard");
+      }
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -1054,10 +1081,36 @@ export default function App() {
     />
   );
 
+  const hiddenItemsMap = adminOverridesTick >= 0 ? getHiddenItemsMap() : {};
+  const llmOverridesMap = adminOverridesTick >= 0 ? getLlmOverridesMap() : {};
+  const placeOverridesMap = adminOverridesTick >= 0 ? getPlaceOverridesMap() : {};
+
+  const visibleDetections = (seasonalData?.detections || []).filter((d) => {
+    const name = d.item_name || d.species_name;
+    return !hiddenItemsMap[buildItemOverrideKey(activeCategory, selectedMarketId, name)];
+  });
+
+  const activeRecipeTargetItem =
+    selectedItem || visibleDetections[0]?.item_name || seasonalData?.detections?.[0]?.item_name || null;
+  const activeLlmOverride = activeRecipeTargetItem
+    ? llmOverridesMap[
+        buildLlmOverrideKey(activeCategory, selectedMarketId, activeRecipeTargetItem, recipeStyle)
+      ]
+    : null;
+  const effectiveRecipeData =
+    recipeData && activeLlmOverride ? { ...recipeData, ...activeLlmOverride } : recipeData;
+
+  const curatedRestaurants = restaurants
+    .filter((r) => !placeOverridesMap[String(r.id)]?.disabled)
+    .map((r) =>
+      placeOverridesMap[String(r.id)]?.pinned ? { ...r, is_pinned: true } : r
+    )
+    .sort((a, b) => (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0));
+
   const rankingCard = (
     <SeasonalRankingList
       key="ranking"
-      detections={seasonalData?.detections || []}
+      detections={visibleDetections}
       selectedItem={selectedItem}
       onSelectItem={handleSelectItem}
       activeCategory={activeCategory}
@@ -1084,7 +1137,7 @@ export default function App() {
   const recipeCard = (
     <LlmRecipeCard
       key="recipe"
-      recipeData={recipeData}
+      recipeData={effectiveRecipeData}
       loading={loadingRecipe}
       activeStyle={recipeStyle}
       onSelectStyle={handleSelectRecipeStyle}
@@ -1096,7 +1149,7 @@ export default function App() {
   const placesCard = (
     <div key="places" ref={placesSectionRef}>
       <RestaurantList
-        restaurants={restaurants}
+        restaurants={curatedRestaurants}
         selectedItem={selectedItem}
         focusedRestaurantId={focusedRestaurantId}
         highlightedRestaurantId={highlightedRestaurantId}
@@ -1175,6 +1228,9 @@ export default function App() {
         onTogglePriceTrends={() =>
           activeView === "price-trends" ? closePriceTrends() : openPriceTrends()
         }
+        onToggleAdmin={() =>
+          activeView === "admin" ? closeAdmin() : openAdmin()
+        }
         isMarketFavorited={isMarketFavorited}
         onToggleFavoriteMarket={toggleFavoriteMarket}
         alerts={matchedAlerts}
@@ -1184,7 +1240,12 @@ export default function App() {
         browserPushNote={browserPushNote}
       />
 
-      {activeView === "price-trends" ? (
+      {activeView === "admin" ? (
+        <AdminPage
+          onBack={closeAdmin}
+          onOverridesChanged={() => setAdminOverridesTick((t) => t + 1)}
+        />
+      ) : activeView === "price-trends" ? (
         <PriceTrendPage
           markets={markets}
           selectedMarketId={selectedMarketId}
@@ -1368,7 +1429,7 @@ export default function App() {
             markets={markets}
             market={activeMarket}
             seasonalData={seasonalData}
-            restaurants={restaurants}
+            restaurants={curatedRestaurants}
             selectedItem={selectedItem}
             focusedRestaurantId={focusedRestaurantId}
             focusTick={focusTick}
