@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
 
 import {
   fetchD2cOriginMatch,
@@ -20,6 +20,25 @@ import ReservationModal from "./components/ReservationModal";
 import RestaurantList from "./components/RestaurantList";
 import SeasonalBriefingCard from "./components/SeasonalBriefingCard";
 import SeasonalRankingList from "./components/SeasonalRankingList";
+
+const SWR_CACHE_PREFIX = "agrisea_swr_v1_";
+
+function readSwrCache(key) {
+  try {
+    const raw = window.localStorage.getItem(`${SWR_CACHE_PREFIX}${key}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSwrCache(key, value) {
+  try {
+    window.localStorage.setItem(`${SWR_CACHE_PREFIX}${key}`, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 export default function App() {
   const [activeView, setActiveView] = useState(() =>
@@ -54,13 +73,29 @@ export default function App() {
 
   const [loadingSeasonal, setLoadingSeasonal] = useState(true);
   const [loadingRestaurants, setLoadingRestaurants] = useState(true);
+  const [isRevalidating, setIsRevalidating] = useState(false);
+  const [loadingPhase, setLoadingPhase] = useState("connecting");
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [lastBatchInfo, setLastBatchInfo] = useState(null);
   const [error, setError] = useState(null);
 
+  const isFetchingMain = loadingSeasonal || isRevalidating;
+  useEffect(() => {
+    if (!isFetchingMain) {
+      setElapsedSec(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isFetchingMain]);
+
   const loadMarkets = useCallback(async (category) => {
     const data = await fetchMarkets(category);
     setMarkets(data);
+    writeSwrCache(`markets_${category}`, data);
     return data;
   }, []);
 
@@ -103,22 +138,37 @@ export default function App() {
       category,
       itemName = null,
       epoch = null,
-      styleOverride = null
+      styleOverride = null,
+      silent = false
     ) => {
       if (!marketId) return;
       setError(null);
-      setLoadingSeasonal(true);
-      setLoadingForecast(true);
-      setLoadingRestaurants(true);
+      if (silent) {
+        setIsRevalidating(true);
+      } else {
+        setLoadingSeasonal(true);
+        setLoadingForecast(true);
+        setLoadingRestaurants(true);
+      }
+      setLoadingPhase("syncing");
       try {
         const [seasonalRes, restRes] = await Promise.all([
           fetchSeasonalDashboard(marketId, category, itemName),
           fetchRecommendedPlaces(marketId, category, itemName),
         ]);
         if (epoch !== null && epoch !== selectionEpochRef.current) return;
+        setLoadingPhase("rendering");
+        const nextPlaces = restRes.places || restRes.restaurants || [];
         setSeasonalData(seasonalRes);
         setForecastData(seasonalRes.forecast_7d || null);
-        setRestaurants(restRes.places || restRes.restaurants || []);
+        setRestaurants(nextPlaces);
+
+        if (!itemName) {
+          writeSwrCache(`dash_${category}_${marketId}`, {
+            seasonalData: seasonalRes,
+            restaurants: nextPlaces,
+          });
+        }
 
         const targetRecipeItem =
           itemName || seasonalRes?.detections?.[0]?.item_name || null;
@@ -139,15 +189,36 @@ export default function App() {
           setLoadingSeasonal(false);
           setLoadingForecast(false);
           setLoadingRestaurants(false);
+          setIsRevalidating(false);
         }
       }
     },
     [loadRecipe]
   );
 
-  // Initial load (SEAFOOD)
+  // Initial load (SEAFOOD) with Stale-While-Revalidate cache
   useEffect(() => {
     let active = true;
+    const cachedMarkets = readSwrCache("markets_SEAFOOD");
+    let hasCachedDash = false;
+    if (Array.isArray(cachedMarkets) && cachedMarkets.length > 0) {
+      setMarkets(cachedMarkets);
+      const cachedId = cachedMarkets[0].market_id;
+      setSelectedMarketId(cachedId);
+      const cachedDash = readSwrCache(`dash_SEAFOOD_${cachedId}`);
+      if (cachedDash?.seasonalData) {
+        setSeasonalData(cachedDash.seasonalData);
+        setForecastData(cachedDash.seasonalData.forecast_7d || null);
+        setRestaurants(cachedDash.restaurants || []);
+        setLoadingSeasonal(false);
+        setLoadingForecast(false);
+        setLoadingRestaurants(false);
+        setIsRevalidating(true);
+        hasCachedDash = true;
+      }
+    }
+
+    setLoadingPhase("connecting");
     (async () => {
       try {
         const marketList = await loadMarkets("SEAFOOD");
@@ -155,14 +226,17 @@ export default function App() {
         if (marketList.length > 0) {
           const initialId = marketList[0].market_id;
           setSelectedMarketId(initialId);
-          await loadMarketDashboard(initialId, "SEAFOOD", null);
+          await loadMarketDashboard(initialId, "SEAFOOD", null, null, null, hasCachedDash);
+        } else {
+          setIsRevalidating(false);
         }
       } catch (err) {
         if (!active) return;
-        setError(err.message || "백엔드 서버(포트 8001)에 연결할 수 없습니다.");
+        setError(err.message || "백엔드 서버에 연결할 수 없습니다.");
         setLoadingSeasonal(false);
         setLoadingForecast(false);
         setLoadingRestaurants(false);
+        setIsRevalidating(false);
       }
     })();
     return () => {
@@ -516,6 +590,32 @@ export default function App() {
         selectedMarketName={activeMarket?.market_name}
       />
 
+      {isFetchingMain && elapsedSec >= 3 && !error && (
+        <div
+          data-testid="cold-start-banner"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50/90 px-4 py-2 text-xs font-semibold text-indigo-900 lg:px-6"
+        >
+          <div className="flex items-center gap-2">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
+            <span>
+              전국 40개 도매시장 AI 데이터를 불러오고 있습니다. (최초 접속 시 서버 기동으로 15~30초 정도 소요될 수 있습니다)
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] font-bold text-indigo-700">
+            <span>
+              {loadingPhase === "connecting"
+                ? "1/3 서버 연결 중"
+                : loadingPhase === "syncing"
+                ? "2/3 시장 데이터 동기화 중"
+                : "3/3 지도 렌더링 중"}
+            </span>
+            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-indigo-800">
+              {elapsedSec}초 경과
+            </span>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="flex items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800 lg:px-6">
           <div className="flex items-center gap-2">
@@ -602,6 +702,32 @@ export default function App() {
 
         {/* Right Responsive Leaflet Map */}
         <section className="relative h-[520px] flex-1 lg:h-auto lg:min-h-0">
+          {loadingSeasonal && elapsedSec >= 3 && !error && (
+            <div className="pointer-events-none absolute inset-x-4 top-4 z-[500] mx-auto max-w-md rounded-2xl border border-indigo-200 bg-white/95 p-4 text-center shadow-xl backdrop-blur">
+              <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
+                <Loader2 className="h-5 w-5 animate-spin" />
+              </div>
+              <p className="mt-2 text-xs font-extrabold text-slate-900">
+                전국 40개 도매시장 AI 데이터를 불러오고 있습니다
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                최초 접속 시 서버 기동으로 15~30초 정도 소요될 수 있습니다. ({elapsedSec}초 경과)
+              </p>
+              <div className="mt-2.5 flex items-center justify-center gap-1.5 text-[10px] font-bold">
+                <span className={loadingPhase === "connecting" ? "text-indigo-700" : "text-emerald-600"}>
+                  ● 서버 연결 중
+                </span>
+                <span className="text-slate-300">→</span>
+                <span className={loadingPhase === "syncing" ? "text-indigo-700" : loadingPhase === "rendering" ? "text-emerald-600" : "text-slate-400"}>
+                  ● 시장 데이터 동기화 중
+                </span>
+                <span className="text-slate-300">→</span>
+                <span className={loadingPhase === "rendering" ? "text-indigo-700" : "text-slate-400"}>
+                  ● 지도 렌더링 중
+                </span>
+              </div>
+            </div>
+          )}
           <MarketMap
             markets={markets}
             market={activeMarket}

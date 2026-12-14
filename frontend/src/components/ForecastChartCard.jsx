@@ -1,4 +1,5 @@
 import { BrainCircuit, CalendarCheck2, Sparkles, TrendingDown, TrendingUp } from "lucide-react";
+import InfoTooltip from "./InfoTooltip";
 import {
   Area,
   CartesianGrid,
@@ -109,9 +110,7 @@ export default function ForecastChartCard({
   const xTicks = ["D-7", "D-5", "D-2", "오늘", "D+2", "D+5", "D+7"].filter((lbl) =>
     points.some((p) => p.short_label === lbl)
   );
-  const displayModelBadge = (
-    forecastData.model_name || "MLPRegressor(64,32)"
-  ).replace(/-TimeSeries$/i, "");
+  const rawModelName = forecastData.model_name || "MLPRegressor(64,32)-TimeSeries";
 
   return (
     <section
@@ -124,8 +123,12 @@ export default function ForecastChartCard({
           <div className="flex min-w-0 items-center gap-1.5">
             <BrainCircuit className="h-4 w-4 shrink-0 text-indigo-300" />
             <h3 className="truncate text-xs font-extrabold tracking-tight sm:text-[13px]">
-              딥러닝 7일 출하·단가 예측
+              AI 7일 시세 예측
             </h3>
+            <InfoTooltip
+              label="시세 예측 모델 정보"
+              content={`예측 모델: ${rawModelName} · 최근 30~60일 전국 도매시장·위판장 시계열과 해수온 변화를 학습해 향후 7일 출하량과 경락가를 예측합니다.`}
+            />
           </div>
           <div className="flex items-center gap-1.5">
             {onOpenPriceTrends && (
@@ -137,11 +140,8 @@ export default function ForecastChartCard({
                 일일 가격변동 추이 →
               </button>
             )}
-            <span
-              title={forecastData.model_name || "MLPRegressor(64,32)-TimeSeries"}
-              className="shrink-0 whitespace-nowrap rounded-full border border-indigo-400/35 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold text-indigo-200"
-            >
-              {displayModelBadge}
+            <span className="shrink-0 whitespace-nowrap rounded-full border border-indigo-400/35 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold text-indigo-200">
+              AI 7일 시세 예측
             </span>
           </div>
         </div>

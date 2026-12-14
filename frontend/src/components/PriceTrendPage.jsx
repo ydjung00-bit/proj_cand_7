@@ -23,6 +23,7 @@ import {
 
 import { fetchPriceTrends } from "../api/client";
 import { getCategoryTheme } from "../theme";
+import InfoTooltip from "./InfoTooltip";
 
 function PriceTrendTooltip({ active, payload }) {
   if (!active || !payload || payload.length === 0) return null;
@@ -194,7 +195,7 @@ export default function PriceTrendPage({
                 딥러닝 출하단기예측 · 일일 가격변동 추이
               </h2>
               <p className="text-xs text-slate-500">
-                기준일 중심 전·후 {periodUnit}(±{periodUnit}) 실측 경락가와 AI(MLPRegressor) 예측 단가를 비교합니다.
+                기준일 중심 전·후 {periodUnit}(±{periodUnit}) 실측 경락가와 AI 시계열 예측 단가를 비교합니다.
               </p>
             </div>
           </div>
@@ -328,8 +329,13 @@ export default function PriceTrendPage({
               {summary.volatility_pct ?? 0}
               <span className="ml-0.5 text-sm font-bold text-slate-500">%</span>
             </div>
-            <div className="mt-1 text-[11px] text-slate-500">
-              {summary.model_name || "MLPRegressor(64,32)"}
+            <div className="mt-1 flex items-center gap-1 text-[11px] text-slate-500">
+              <span>AI 7일 시세 예측</span>
+              <InfoTooltip
+                tone="light"
+                label="예측 모델 정보"
+                content={`예측 모델: ${summary.model_name || "MLPRegressor(64,32)-TimeSeries"}`}
+              />
             </div>
           </div>
         </div>
