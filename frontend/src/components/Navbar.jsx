@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Anchor, Bell, ChevronDown, Heart, Leaf, LineChart, MapPin, RefreshCw, ShieldCheck, Sparkles, Sprout, Waves } from "lucide-react";
+import { Anchor, Bell, ChevronDown, Heart, Leaf, LineChart, MapPin, Package, RefreshCw, Search, ShieldCheck, Sparkles, Sprout, Waves, X } from "lucide-react";
 import { getCategoryTheme } from "../theme";
 
 const REGION_GROUPS = [
@@ -35,9 +35,45 @@ export default function Navbar({
   browserPushEnabled = false,
   onToggleBrowserPush,
   browserPushNote = "",
+  marketItems = [],
+  selectedItem = null,
+  onSelectItem,
+  onOpenItemPriceTrend,
 }) {
   const [alertMenuOpen, setAlertMenuOpen] = useState(false);
+  const [itemMenuOpen, setItemMenuOpen] = useState(false);
+  const [itemSearch, setItemSearch] = useState("");
   const alertMenuRef = useRef(null);
+  const itemMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!itemMenuOpen) return;
+    const handleOutside = (e) => {
+      if (itemMenuRef.current && !itemMenuRef.current.contains(e.target)) {
+        setItemMenuOpen(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === "Escape") setItemMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [itemMenuOpen]);
+
+  const sortedMarketItems = [...marketItems].sort(
+    (a, b) => (b.today_volume_kg || 0) - (a.today_volume_kg || 0)
+  );
+  const filteredMarketItems = itemSearch.trim()
+    ? sortedMarketItems.filter((it) =>
+        (it.item_name || it.species_name || "")
+          .toLowerCase()
+          .includes(itemSearch.trim().toLowerCase())
+      )
+    : sortedMarketItems;
 
   useEffect(() => {
     if (!alertMenuOpen) return;
@@ -185,6 +221,136 @@ export default function Navbar({
             >
               <Heart className={`h-4 w-4 ${isMarketFavorited ? "fill-rose-400 text-rose-400" : ""}`} />
             </button>
+          )}
+
+          {/* Market Handled Items Popup (sorted by daily volume desc) */}
+          {selectedMarketId && onSelectItem && (
+            <div className="relative" ref={itemMenuRef}>
+              <button
+                type="button"
+                data-testid="navbar-item-picker-btn"
+                onClick={() => setItemMenuOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition ${
+                  itemMenuOpen || selectedItem
+                    ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200 hover:bg-cyan-500/30"
+                    : "border-slate-700 bg-slate-800/90 text-slate-200 hover:border-slate-500 hover:text-white"
+                }`}
+              >
+                <Package className="h-3.5 w-3.5 text-cyan-300" />
+                <span>
+                  {selectedItem
+                    ? `${selectedItem} (${sortedMarketItems.length})`
+                    : `취급 품목 (${sortedMarketItems.length})`}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
+
+              {itemMenuOpen && (
+                <div
+                  data-testid="navbar-item-picker-popup"
+                  className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl sm:w-96"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 bg-slate-900 px-4 py-2.5 text-white">
+                    <div>
+                      <div className="text-xs font-extrabold">
+                        {activeMarket?.short_name || "선택 시장"} 취급 품목
+                      </div>
+                      <div className="text-[10px] text-slate-300">
+                        일일 출하량 많은 순서대로 정렬됨
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setItemMenuOpen(false)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="border-b border-slate-100 p-2.5">
+                    <div className="relative flex items-center">
+                      <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        type="text"
+                        value={itemSearch}
+                        onChange={(e) => setItemSearch(e.target.value)}
+                        placeholder="품목명 검색..."
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs font-semibold text-slate-800 focus:border-cyan-500 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto">
+                    {filteredMarketItems.length === 0 ? (
+                      <div className="px-4 py-6 text-center text-xs text-slate-400">
+                        취급 품목 정보가 없습니다.
+                      </div>
+                    ) : (
+                      filteredMarketItems.map((it, idx) => {
+                        const name = it.item_name || it.species_name;
+                        const isActive = selectedItem === name;
+                        return (
+                          <div
+                            key={name}
+                            className={`flex items-center justify-between gap-2 px-4 py-2.5 transition ${
+                              isActive ? "bg-cyan-50/80" : "hover:bg-slate-50"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectItem(isActive ? null : name);
+                                setItemMenuOpen(false);
+                                setItemSearch("");
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            >
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-black ${
+                                  idx === 0
+                                    ? "bg-cyan-600 text-white"
+                                    : "bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-xs font-extrabold text-slate-900">
+                                    {name}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-cyan-700">
+                                    {Math.round(it.today_volume_kg || 0).toLocaleString()}kg
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {Math.round(it.today_price_per_kg || 0).toLocaleString()}원/kg · 평월 대비 {Math.round(it.surge_ratio || 0)}%
+                                </div>
+                              </div>
+                            </button>
+
+                            {onOpenItemPriceTrend && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setItemMenuOpen(false);
+                                  setItemSearch("");
+                                  onOpenItemPriceTrend(name);
+                                }}
+                                className="shrink-0 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-extrabold text-indigo-700 hover:bg-indigo-100"
+                              >
+                                추이 보기
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {activeMarket && (

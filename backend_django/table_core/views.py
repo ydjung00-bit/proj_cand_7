@@ -704,12 +704,14 @@ def forecast_price_trends(request):
                 "price_change_pct": diff_pct,
                 "forecast_7d_min_price": min(f_prices),
                 "forecast_7d_max_price": max(f_prices),
+                "today_volume_kg": round(float(p.predicted_volume_kg), 1),
                 "surge_ratio": round(float(p.surge_ratio), 1),
                 "seasonal_status": p.seasonal_status,
                 "price_trend": p.price_trend,
                 "record_days": record_days_map.get(p.item_name, 0),
             }
         )
+    available_items.sort(key=lambda it: it["today_volume_kg"], reverse=True)
 
     # Symmetric past `days` actual history anchored to this item's own latest auction date
     hist_start = item_ref_date - timedelta(days=days)

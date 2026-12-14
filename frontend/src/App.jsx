@@ -1238,6 +1238,13 @@ export default function App() {
         browserPushEnabled={browserPushEnabled}
         onToggleBrowserPush={handleToggleBrowserPush}
         browserPushNote={browserPushNote}
+        marketItems={visibleDetections}
+        selectedItem={selectedItem}
+        onSelectItem={handleSelectItem}
+        onOpenItemPriceTrend={(itemName) => {
+          setSelectedItem(itemName);
+          openPriceTrends();
+        }}
       />
 
       {activeView === "admin" ? (

@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BrainCircuit,
   Calendar,
+  ChevronDown,
   Download,
+  Package,
+  Search,
   TrendingDown,
   TrendingUp,
+  X,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import {
@@ -104,6 +108,46 @@ export default function PriceTrendPage({
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [itemPopupOpen, setItemPopupOpen] = useState(false);
+  const [itemSearch, setItemSearch] = useState("");
+  const itemPopupRef = useRef(null);
+
+  useEffect(() => {
+    if (!itemPopupOpen) return;
+    const handleOutside = (e) => {
+      if (itemPopupRef.current && !itemPopupRef.current.contains(e.target)) {
+        setItemPopupOpen(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === "Escape") setItemPopupOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [itemPopupOpen]);
+
+  const sortedAvailableItems = useMemo(() => {
+    const items = [...(data?.available_items || [])];
+    items.sort((a, b) => {
+      const volA = a.today_volume_kg ?? 0;
+      const volB = b.today_volume_kg ?? 0;
+      if (volB !== volA) return volB - volA;
+      return (b.surge_ratio ?? 0) - (a.surge_ratio ?? 0);
+    });
+    return items;
+  }, [data?.available_items]);
+
+  const filteredPopupItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    if (!q) return sortedAvailableItems;
+    return sortedAvailableItems.filter((it) =>
+      (it.item_name || "").toLowerCase().includes(q)
+    );
+  }, [sortedAvailableItems, itemSearch]);
 
   const theme = getCategoryTheme(activeCategory);
   const periodUnit = PERIOD_OPTIONS.find((opt) => opt.days === days)?.unit || `${days}일`;
@@ -230,27 +274,147 @@ export default function PriceTrendPage({
               onChange={(e) => onSelectMarket(Number(e.target.value))}
               className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
-              {markets.map((m) => (
-                <option key={m.market_id} value={m.market_id}>
-                  {m.short_name}
-                </option>
-              ))}
+              {markets.map((m) => {
+                const peakName = m.top_peak_item || m.top_peak_species;
+                return (
+                  <option key={m.market_id} value={m.market_id}>
+                    {m.short_name}
+                    {peakName
+                      ? ` · 🔥${peakName} (${Math.round(m.top_surge_ratio)}%)`
+                      : ""}
+                  </option>
+                );
+              })}
             </select>
 
-            {/* Item Select */}
-            <select
-              aria-label="추이 품목 선택"
-              value={data?.selected_item || selectedItem || ""}
-              onChange={(e) => onSelectItem(e.target.value)}
-              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              {(data?.available_items || []).map((it) => (
-                <option key={it.item_name} value={it.item_name}>
-                  {it.item_name} ({Number(it.today_price).toLocaleString()}원/kg
-                  {it.record_days != null ? ` · 실측 ${it.record_days}일` : ""})
-                </option>
-              ))}
-            </select>
+            {/* Volume-Sorted Item Picker Popup */}
+            <div className="relative" ref={itemPopupRef}>
+              <button
+                type="button"
+                data-testid="trend-item-picker-btn"
+                onClick={() => setItemPopupOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-900 shadow-sm transition hover:bg-indigo-100"
+              >
+                <Package className="h-3.5 w-3.5 text-indigo-600" />
+                <span>
+                  {data?.selected_item || selectedItem || "품목 선택"}
+                  {sortedAvailableItems.length > 0
+                    ? ` (취급 ${sortedAvailableItems.length}종)`
+                    : ""}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-indigo-600" />
+              </button>
+
+              {itemPopupOpen && (
+                <div
+                  data-testid="trend-item-picker-popup"
+                  className="absolute right-0 z-40 mt-2 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:w-96"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 bg-slate-900 px-4 py-2.5 text-white">
+                    <div>
+                      <div className="text-xs font-extrabold">
+                        {data?.market?.short_name || "선택 시장"} 취급 품목
+                      </div>
+                      <div className="text-[10px] text-slate-300">
+                        일일 출하량 많은 순서대로 정렬됨
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setItemPopupOpen(false)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="border-b border-slate-100 p-2.5">
+                    <div className="relative flex items-center">
+                      <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        type="text"
+                        value={itemSearch}
+                        onChange={(e) => setItemSearch(e.target.value)}
+                        placeholder="품목명 검색..."
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto">
+                    {filteredPopupItems.length === 0 ? (
+                      <div className="px-4 py-6 text-center text-xs text-slate-400">
+                        일치하는 품목이 없습니다.
+                      </div>
+                    ) : (
+                      filteredPopupItems.map((it, idx) => {
+                        const isActive = it.item_name === data?.selected_item;
+                        return (
+                          <button
+                            key={it.item_name}
+                            type="button"
+                            onClick={() => {
+                              onSelectItem(it.item_name);
+                              setItemPopupOpen(false);
+                              setItemSearch("");
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition ${
+                              isActive
+                                ? "bg-indigo-50/90"
+                                : "hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-black ${
+                                  idx === 0
+                                    ? "bg-indigo-600 text-white"
+                                    : "bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-xs font-extrabold text-slate-900">
+                                    {it.item_name}
+                                  </span>
+                                  {it.surge_ratio >= 200 && (
+                                    <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-extrabold text-rose-700">
+                                      +{Math.round(it.surge_ratio)}%
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] font-semibold text-slate-500">
+                                  일일 출하{" "}
+                                  <strong className="text-cyan-700">
+                                    {it.today_volume_kg != null
+                                      ? `${Math.round(it.today_volume_kg).toLocaleString()} kg`
+                                      : "-"}
+                                  </strong>
+                                  {it.record_days != null
+                                    ? ` · 실측 ${it.record_days}일`
+                                    : ""}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="shrink-0 text-right">
+                              <div className="text-xs font-black text-slate-900">
+                                {Number(it.today_price).toLocaleString()}원
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                /kg
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Period Toggle */}
             <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
@@ -564,10 +728,10 @@ export default function PriceTrendPage({
           {/* Same-Market Item Price Comparison */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <h3 className="mb-3 text-sm font-extrabold text-slate-900">
-              같은 시장 품목별 단가 비교
+              같은 시장 품목별 단가 비교 (출하량 순)
             </h3>
             <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
-              {(data?.available_items || []).map((it) => {
+              {sortedAvailableItems.map((it) => {
                 const isActive = it.item_name === data?.selected_item;
                 return (
                   <button
@@ -595,6 +759,9 @@ export default function PriceTrendPage({
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[11px]">
                       <span className="text-slate-500">
+                        {it.today_volume_kg != null
+                          ? `출하 ${Math.round(it.today_volume_kg).toLocaleString()}kg · `
+                          : ""}
                         30일 평균 {Number(it.avg_30d_price).toLocaleString()}원
                       </span>
                       <span
