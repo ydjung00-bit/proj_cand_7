@@ -271,20 +271,28 @@ def _build_7d_forecast_payload(
 
 @api_view(["GET"])
 def health_check(request):
-    ensure_agrisea_ready()
+    if request.query_params.get("detailed") == "1":
+        ensure_agrisea_ready()
+        return Response(
+            {
+                "status": "ok",
+                "service": "식탁의 바다와 대지 (AgriSea Table)",
+                "framework": "Django + Django REST Framework",
+                "dl_engine": "scikit-learn MLPRegressor(64,32) Time-Series",
+                "markets": Market.objects.count(),
+                "auction_records": AuctionRecord.objects.filter(is_outlier=False).count(),
+                "auction_outliers_isolated": AuctionRecord.objects.filter(is_outlier=True).count(),
+                "seasonal_predictions": SeasonalPrediction.objects.count(),
+                "farm_directs": FarmDirect.objects.count(),
+                "local_places": LocalPlace.objects.count(),
+                "recipes_logged": PairingRecipeLog.objects.count(),
+            }
+        )
     return Response(
         {
             "status": "ok",
             "service": "식탁의 바다와 대지 (AgriSea Table)",
             "framework": "Django + Django REST Framework",
-            "dl_engine": "scikit-learn MLPRegressor(64,32) Time-Series",
-            "markets": Market.objects.count(),
-            "auction_records": AuctionRecord.objects.filter(is_outlier=False).count(),
-            "auction_outliers_isolated": AuctionRecord.objects.filter(is_outlier=True).count(),
-            "seasonal_predictions": SeasonalPrediction.objects.count(),
-            "farm_directs": FarmDirect.objects.count(),
-            "local_places": LocalPlace.objects.count(),
-            "recipes_logged": PairingRecipeLog.objects.count(),
         }
     )
 
