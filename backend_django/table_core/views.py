@@ -632,7 +632,7 @@ def forecast_price_trends(request):
     if not market:
         return Response({"detail": "시장을 찾을 수 없습니다."}, status=status.HTTP_404_NOT_FOUND)
 
-    days = min(max(_parse_int(request.query_params.get("days"), 30) or 30, 7), 45)
+    days = min(max(_parse_int(request.query_params.get("days"), 30) or 30, 7), 365)
     resolved_date = resolve_latest_auction_date()
 
     d0_preds = list(
