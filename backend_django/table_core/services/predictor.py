@@ -51,6 +51,10 @@ PRICE_GOOD = "단가안정(가성비최고)"
 PRICE_HIGH = "단가상승"
 PRICE_NORMAL = "보통"
 
+# Serving model switch: "baseline_momentum" (default, lowest validation MAE/RMSE)
+# or "mlp" (re-enables MLPRegressor neural forecaster).
+FORECAST_MODEL_TYPE = os.getenv("FORECAST_MODEL_TYPE", "baseline_momentum").strip().lower()
+
 # Disabled by default after empirical 7-day validation showed MAE/RMSE degradation;
 # set USE_SEA_TEMP_FEATURES=true to re-enable sea-temp ML input features.
 USE_SEA_TEMP_FEATURES = os.getenv("USE_SEA_TEMP_FEATURES", "false").strip().lower() in (
@@ -568,12 +572,20 @@ def run_forecast_pipeline(
 
     include_sea_temp = USE_SEA_TEMP_FEATURES if use_sea_temp is None else use_sea_temp
     market_station_map, station_temps = _load_sea_temp_lookup()
-    scaler, vol_model, price_model, model_name = _train_neural_forecasters(
-        series_groups,
-        market_station_map=market_station_map,
-        station_temps=station_temps,
-        use_sea_temp=include_sea_temp,
-    )
+    if FORECAST_MODEL_TYPE == "mlp":
+        scaler, vol_model, price_model, model_name = _train_neural_forecasters(
+            series_groups,
+            market_station_map=market_station_map,
+            station_temps=station_temps,
+            use_sea_temp=include_sea_temp,
+        )
+    else:
+        scaler, vol_model, price_model, model_name = (
+            None,
+            None,
+            None,
+            "Baseline-Momentum",
+        )
 
     predictions_to_create: list[SeasonalPrediction] = []
     series_count = 0
@@ -666,7 +678,7 @@ def run_forecast_pipeline(
                 nn_v_mult = float(vol_model.predict(feat_in)[0])
                 nn_p_mult = float(price_model.predict(feat_in)[0])
             else:
-                nn_v_mult = v1
+                nn_v_mult = 0.5 * v1 + 0.5 * roll7
                 nn_p_mult = p1
 
             # Blend neural prediction with domain-specific seasonal bell curve so surging crops peak realistically over next 3 days

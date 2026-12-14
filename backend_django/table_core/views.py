@@ -921,7 +921,7 @@ def forecast_price_trends(request):
                 "forecast_max_price": max_fc["predicted_price"] if max_fc else 0,
                 "forecast_max_date": max_fc["date"] if max_fc else None,
                 "optimal_buy_comment": selected_pred.optimal_buy_comment if selected_pred else "",
-                "model_name": selected_pred.model_name if selected_pred else "MLPRegressor(64,32)-TimeSeries",
+                "model_name": selected_pred.model_name if selected_pred else "Baseline-Momentum",
             },
         }
     )
