@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, Loader2 } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  Store,
+  TrendingUp,
+  User,
+} from "lucide-react";
 
 import {
   fetchD2cOriginMatch,
@@ -55,6 +63,11 @@ export default function App() {
   const [selectedItem, setSelectedItem] = useState(null);
   const [directFarmData, setDirectFarmData] = useState(null);
   const [loadingDirectFarm, setLoadingDirectFarm] = useState(false);
+
+  const [userMode, setUserMode] = useState("consumer");
+  const [forecastExpanded, setForecastExpanded] = useState(false);
+  const [sheetState, setSheetState] = useState("half");
+  const sheetTouchStartY = useRef(null);
 
   const [recipeStyle, setRecipeStyle] = useState("home");
   const recipeStyleRef = useRef("home");
@@ -435,6 +448,42 @@ export default function App() {
     ]
   );
 
+  const handleSwitchUserMode = useCallback(
+    (nextMode) => {
+      if (nextMode === userMode) return;
+      setUserMode(nextMode);
+      asideRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      if (nextMode === "buyer") {
+        setForecastExpanded(true);
+        if (recipeStyleRef.current !== "biz") {
+          handleSelectRecipeStyle("biz");
+        }
+      } else {
+        setForecastExpanded(false);
+        if (recipeStyleRef.current === "biz") {
+          handleSelectRecipeStyle("home");
+        }
+      }
+    },
+    [userMode, handleSelectRecipeStyle]
+  );
+
+  const handleSheetTouchStart = (e) => {
+    sheetTouchStartY.current = e.touches?.[0]?.clientY ?? null;
+  };
+
+  const handleSheetTouchEnd = (e) => {
+    if (sheetTouchStartY.current === null) return;
+    const endY = e.changedTouches?.[0]?.clientY ?? sheetTouchStartY.current;
+    const delta = endY - sheetTouchStartY.current;
+    sheetTouchStartY.current = null;
+    if (delta < -35) {
+      setSheetState((prev) => (prev === "peek" ? "half" : "full"));
+    } else if (delta > 35) {
+      setSheetState((prev) => (prev === "full" ? "half" : "peek"));
+    }
+  };
+
   const handleRegenerateRecipe = useCallback(async () => {
     const targetItem =
       selectedItem || seasonalData?.detections?.[0]?.item_name || null;
@@ -554,6 +603,117 @@ export default function App() {
     seasonalData?.market ||
     null;
 
+  const briefingCard = (
+    <SeasonalBriefingCard
+      key="briefing"
+      seasonalData={seasonalData}
+      loading={loadingSeasonal}
+      activeCategory={activeCategory}
+    />
+  );
+
+  const rankingCard = (
+    <SeasonalRankingList
+      key="ranking"
+      detections={seasonalData?.detections || []}
+      selectedItem={selectedItem}
+      onSelectItem={handleSelectItem}
+      activeCategory={activeCategory}
+    />
+  );
+
+  const directFarmCard = (
+    <div key="direct-farm" ref={directFarmRef}>
+      <DirectFarmCard
+        selectedItem={selectedItem}
+        directFarmData={directFarmData}
+        loading={loadingDirectFarm}
+        activeCategory={activeCategory}
+        onScrollToPlaces={handleScrollToPlaces}
+        onClearItem={handleClearItem}
+      />
+    </div>
+  );
+
+  const recipeCard = (
+    <LlmRecipeCard
+      key="recipe"
+      recipeData={recipeData}
+      loading={loadingRecipe}
+      activeStyle={recipeStyle}
+      onSelectStyle={handleSelectRecipeStyle}
+      onRegenerate={handleRegenerateRecipe}
+      activeCategory={activeCategory}
+    />
+  );
+
+  const placesCard = (
+    <div key="places" ref={placesSectionRef}>
+      <RestaurantList
+        restaurants={restaurants}
+        selectedItem={selectedItem}
+        focusedRestaurantId={focusedRestaurantId}
+        onFocusRestaurant={handleFocusRestaurant}
+        onOpenReserve={handleOpenReserve}
+        onClearItem={handleClearItem}
+        loading={loadingRestaurants}
+        activeCategory={activeCategory}
+      />
+    </div>
+  );
+
+  const forecastCard =
+    userMode === "buyer" ? (
+      <ForecastChartCard
+        key="forecast"
+        forecastData={forecastData}
+        loading={loadingForecast}
+        activeCategory={activeCategory}
+        onOpenPriceTrends={openPriceTrends}
+      />
+    ) : (
+      <div key="forecast-accordion" className="space-y-2">
+        <button
+          type="button"
+          onClick={() => setForecastExpanded((prev) => !prev)}
+          className="flex w-full items-center justify-between rounded-2xl border border-indigo-200 bg-white px-4 py-3 text-left shadow-sm transition hover:bg-indigo-50/50"
+        >
+          <span className="inline-flex items-center gap-2 text-xs font-extrabold text-slate-800">
+            <TrendingUp className="h-4 w-4 text-indigo-600" />
+            <span>AI 7일 시세 예측 차트</span>
+          </span>
+          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600">
+            <span>{forecastExpanded ? "접기" : "펼쳐보기"}</span>
+            {forecastExpanded ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </span>
+        </button>
+        {forecastExpanded && (
+          <ForecastChartCard
+            forecastData={forecastData}
+            loading={loadingForecast}
+            activeCategory={activeCategory}
+            onOpenPriceTrends={openPriceTrends}
+          />
+        )}
+      </div>
+    );
+
+  const orderedSidebarCards =
+    userMode === "buyer"
+      ? [briefingCard, forecastCard, recipeCard, rankingCard, directFarmCard, placesCard]
+      : [briefingCard, rankingCard, recipeCard, placesCard, directFarmCard, forecastCard];
+
+  const mobileSheetHeightClass =
+    sheetState === "peek"
+      ? "h-[144px]"
+      : sheetState === "full"
+      ? "h-[86vh]"
+      : "h-[52vh]";
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-100 lg:h-screen lg:overflow-hidden">
       <Navbar
@@ -640,68 +800,85 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex flex-1 flex-col lg:min-h-0 lg:flex-row">
-        {/* Left Analytics, DL Forecast, D2C, LLM Recipe & Place Panel (440px on desktop) */}
+      <main className="relative flex flex-1 flex-col md:min-h-0 md:flex-row">
+        {/* Left Analytics, DL Forecast, D2C, LLM Recipe & Place Panel (Bottom Sheet on mobile <768px, 440px sidebar on lg+) */}
         <aside
           ref={asideRef}
-          className="ocean-scroll w-full shrink-0 space-y-5 border-b border-slate-200 bg-slate-50 p-4 lg:w-[440px] lg:overflow-y-auto lg:border-b-0 lg:border-r"
+          className={`fixed inset-x-0 bottom-0 z-[900] flex flex-col rounded-t-3xl border-t border-slate-200 bg-slate-50 shadow-[0_-12px_36px_rgba(15,23,42,0.18)] transition-[height] duration-300 md:static md:z-auto md:block md:h-auto md:w-[380px] md:shrink-0 md:overflow-y-auto md:rounded-none md:border-b-0 md:border-r md:border-t-0 md:shadow-none lg:w-[440px] ${mobileSheetHeightClass}`}
         >
-          <SeasonalBriefingCard
-            seasonalData={seasonalData}
-            loading={loadingSeasonal}
-            activeCategory={activeCategory}
-          />
-
-          <ForecastChartCard
-            forecastData={forecastData}
-            loading={loadingForecast}
-            activeCategory={activeCategory}
-            onOpenPriceTrends={openPriceTrends}
-          />
-
-          <SeasonalRankingList
-            detections={seasonalData?.detections || []}
-            selectedItem={selectedItem}
-            onSelectItem={handleSelectItem}
-            activeCategory={activeCategory}
-          />
-
-          <div ref={directFarmRef}>
-            <DirectFarmCard
-              selectedItem={selectedItem}
-              directFarmData={directFarmData}
-              loading={loadingDirectFarm}
-              activeCategory={activeCategory}
-              onScrollToPlaces={handleScrollToPlaces}
-              onClearItem={handleClearItem}
-            />
+          {/* Mobile Bottom Sheet Handle (<768px) */}
+          <div
+            onTouchStart={handleSheetTouchStart}
+            onTouchEnd={handleSheetTouchEnd}
+            className="flex shrink-0 flex-col items-center border-b border-slate-200/80 bg-white/95 px-4 pb-2.5 pt-2 md:hidden"
+          >
+            <div className="mb-2 h-1.5 w-10 rounded-full bg-slate-300" />
+            <div className="flex w-full items-center justify-between gap-2">
+              <span className="truncate text-xs font-extrabold text-slate-800">
+                {activeMarket?.short_name || "시장 정보"}
+              </span>
+              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[10px] font-bold">
+                {[
+                  { key: "peek", label: "접기" },
+                  { key: "half", label: "중간" },
+                  { key: "full", label: "전체" },
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setSheetState(opt.key)}
+                    className={`rounded-md px-2 py-0.5 transition ${
+                      sheetState === opt.key
+                        ? "bg-slate-900 text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
-          <LlmRecipeCard
-            recipeData={recipeData}
-            loading={loadingRecipe}
-            activeStyle={recipeStyle}
-            onSelectStyle={handleSelectRecipeStyle}
-            onRegenerate={handleRegenerateRecipe}
-            activeCategory={activeCategory}
-          />
+          {/* Scrollable Sidebar Body */}
+          <div className="ocean-scroll flex-1 space-y-5 overflow-y-auto p-4 md:overflow-visible">
+            {/* User Mode Switcher */}
+            <div
+              data-testid="user-mode-toggle"
+              className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1 shadow-sm"
+            >
+              <button
+                type="button"
+                onClick={() => handleSwitchUserMode("consumer")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                  userMode === "consumer"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+              >
+                <User className="h-3.5 w-3.5" />
+                <span>일반 소비자</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchUserMode("buyer")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                  userMode === "buyer"
+                    ? "bg-indigo-600 text-white shadow-sm"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+              >
+                <Store className="h-3.5 w-3.5" />
+                <span>사장님·바이어</span>
+              </button>
+            </div>
 
-          <div ref={placesSectionRef}>
-            <RestaurantList
-              restaurants={restaurants}
-              selectedItem={selectedItem}
-              focusedRestaurantId={focusedRestaurantId}
-              onFocusRestaurant={handleFocusRestaurant}
-              onOpenReserve={handleOpenReserve}
-              onClearItem={handleClearItem}
-              loading={loadingRestaurants}
-              activeCategory={activeCategory}
-            />
+            {orderedSidebarCards}
           </div>
         </aside>
 
-        {/* Right Responsive Leaflet Map */}
-        <section className="relative h-[520px] flex-1 lg:h-auto lg:min-h-0">
+        {/* Right Responsive Leaflet Map (Full screen on mobile <768px) */}
+        <section className="relative h-[calc(100vh-112px)] flex-1 md:h-auto md:min-h-0">
           {loadingSeasonal && elapsedSec >= 3 && !error && (
             <div className="pointer-events-none absolute inset-x-4 top-4 z-[500] mx-auto max-w-md rounded-2xl border border-indigo-200 bg-white/95 p-4 text-center shadow-xl backdrop-blur">
               <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
