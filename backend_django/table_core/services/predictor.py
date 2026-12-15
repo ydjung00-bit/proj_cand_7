@@ -678,7 +678,8 @@ def run_forecast_pipeline(
                 nn_v_mult = float(vol_model.predict(feat_in)[0])
                 nn_p_mult = float(price_model.predict(feat_in)[0])
             else:
-                nn_v_mult = 0.5 * v1 + 0.5 * roll7
+                med7 = float(np.median(vols_buf[-7:])) / avg_30_vol
+                nn_v_mult = 0.5 * v1 + 0.5 * med7
                 nn_p_mult = p1
 
             # Blend neural prediction with domain-specific seasonal bell curve so surging crops peak realistically over next 3 days
