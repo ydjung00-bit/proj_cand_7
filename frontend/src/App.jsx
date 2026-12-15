@@ -38,6 +38,8 @@ import RestaurantList from "./components/RestaurantList";
 import SeasonalBriefingCard from "./components/SeasonalBriefingCard";
 import SeasonalRankingList from "./components/SeasonalRankingList";
 
+const DEFAULT_USER_MODE = "buyer"; // "buyer" (사장님·바이어) | "consumer" (일반 소비자)
+
 const SWR_CACHE_PREFIX = "agrisea_swr_v1_";
 const FAVORITES_STORAGE_KEY = "agrisea_favorites_v1";
 const ALERT_RULES_STORAGE_KEY = "agrisea_alert_rules_v1";
@@ -107,13 +109,16 @@ export default function App() {
   const [directFarmData, setDirectFarmData] = useState(null);
   const [loadingDirectFarm, setLoadingDirectFarm] = useState(false);
 
-  const [userMode, setUserMode] = useState("consumer");
-  const [forecastExpanded, setForecastExpanded] = useState(false);
+  const [userMode, setUserMode] = useState(DEFAULT_USER_MODE);
+  const [forecastExpanded, setForecastExpanded] = useState(
+    DEFAULT_USER_MODE === "buyer"
+  );
   const [sheetState, setSheetState] = useState("half");
   const sheetTouchStartY = useRef(null);
 
-  const [recipeStyle, setRecipeStyle] = useState("home");
-  const recipeStyleRef = useRef("home");
+  const initialRecipeStyle = DEFAULT_USER_MODE === "buyer" ? "biz" : "home";
+  const [recipeStyle, setRecipeStyle] = useState(initialRecipeStyle);
+  const recipeStyleRef = useRef(initialRecipeStyle);
   const recipeEpochRef = useRef(0);
   const [recipeData, setRecipeData] = useState(null);
   const [loadingRecipe, setLoadingRecipe] = useState(false);
