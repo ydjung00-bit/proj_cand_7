@@ -805,3 +805,63 @@ class SeasonalBaselineAndStatusTests(TestCase):
             [d["item_name"] for d in body["small_or_new_items"]],
             ["극소량품목"],
         )
+
+    def test_priority_date_list_and_market_priority_sorting(self):
+        from table_core.models import Market, MarketType
+        from table_core.services.backfill_service import build_priority_date_list
+        from table_core.services.public_data_sync import get_prioritized_at_markets
+
+        p_only = build_priority_date_list(
+            start_date=date(2025, 1, 1),
+            end_date=date(2026, 12, 15),
+            priority_only=True,
+            reference_date=date(2026, 12, 15),
+        )
+        # 35 recent days (2026-11-11..12-15) + 31 Dec 2025 days = 66 days
+        self.assertEqual(len(p_only), 66)
+        self.assertEqual(p_only[0], date(2026, 12, 15))
+        self.assertIn(date(2025, 12, 1), p_only)
+        self.assertNotIn(date(2025, 6, 1), p_only)
+
+        full_ordered = build_priority_date_list(
+            start_date=date(2025, 1, 1),
+            end_date=date(2026, 12, 15),
+            priority_only=False,
+            reference_date=date(2026, 12, 15),
+        )
+        self.assertEqual(full_ordered[:66], p_only)
+        self.assertIn(date(2025, 6, 1), full_ordered)
+
+        m_filled = Market.objects.create(
+            name="일반도매시장",
+            short_name="일반",
+            market_type=MarketType.AGRI,
+            external_code="999001",
+            region="충청",
+            address="충청",
+            lat=36.0,
+            lon=127.0,
+        )
+        m_empty_hub = Market.objects.create(
+            name="가락시장테스트",
+            short_name="가락테스트",
+            market_type=MarketType.ALL,
+            external_code="999002",
+            region="서울",
+            address="서울",
+            lat=37.5,
+            lon=127.1,
+        )
+        AuctionRecord.objects.create(
+            market=m_filled,
+            category_type=CategoryType.VEGETABLE,
+            item_name="배추",
+            auction_date=date(2026, 12, 15),
+            volume_kg=100.0,
+            avg_price_per_kg=1000.0,
+        )
+        ordered_mkts = get_prioritized_at_markets(
+            target_dates=[date(2026, 12, 15)],
+            market_ids=[m_filled.id, m_empty_hub.id],
+        )
+        self.assertEqual([m.id for m in ordered_mkts], [m_empty_hub.id, m_filled.id])

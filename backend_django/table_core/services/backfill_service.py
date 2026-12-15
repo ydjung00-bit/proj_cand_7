@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import csv
 from datetime import date, datetime, timedelta
 import io
@@ -8,7 +9,7 @@ from typing import Any, Optional
 
 import requests
 
-from table_core.models import BackfillCheckpoint, CategoryType, Market, MarketType
+from table_core.models import AuctionRecord, BackfillCheckpoint, CategoryType, Market, MarketType
 from table_core.services.public_data_sync import (
     ApiRateLimitError,
     _bulk_upsert_auction_rows,
@@ -29,6 +30,60 @@ DATA_GO_KR_FILE_META_URL = "https://www.data.go.kr/tcs/dss/selectFileDataDownloa
 DATA_GO_KR_FILE_DL_URL = "https://www.data.go.kr/cmm/cmm/fileDownload.do"
 
 
+def build_priority_date_list(
+    start_date: date,
+    end_date: date,
+    priority_only: bool = False,
+    reference_date: Optional[date] = None,
+) -> list[date]:
+    """
+    Order dates so 1st-priority windows run first:
+      1) Recent 35 days (ref - 34d .. ref, newest first)
+      2) Same month of previous year (e.g. 2025-12-01 .. 2025-12-31)
+      3) Remaining dates in [start_date, end_date] (omitted when priority_only=True)
+    """
+    if end_date < start_date:
+        return []
+
+    ref = reference_date or end_date
+    recent_start = max(start_date, ref - timedelta(days=34))
+    recent_end = min(end_date, ref)
+
+    prev_year = ref.year - 1
+    last_dom = calendar.monthrange(prev_year, ref.month)[1]
+    yoy_start = max(start_date, date(prev_year, ref.month, 1))
+    yoy_end = min(end_date, date(prev_year, ref.month, last_dom))
+
+    ordered: list[date] = []
+    seen: set[date] = set()
+
+    cur = recent_end
+    while cur >= recent_start:
+        if cur not in seen:
+            ordered.append(cur)
+            seen.add(cur)
+        cur -= timedelta(days=1)
+
+    cur = yoy_start
+    while cur <= yoy_end:
+        if cur not in seen:
+            ordered.append(cur)
+            seen.add(cur)
+        cur += timedelta(days=1)
+
+    if priority_only:
+        return ordered
+
+    cur = start_date
+    while cur <= end_date:
+        if cur not in seen:
+            ordered.append(cur)
+            seen.add(cur)
+        cur += timedelta(days=1)
+
+    return ordered
+
+
 def backfill_source_range(
     source: str,
     start_date: date,
@@ -37,10 +92,13 @@ def backfill_source_range(
     max_pages: Optional[int] = None,
     retry_errors: bool = False,
     run_post_filter: bool = False,
+    priority_only: bool = False,
+    market_ids: Optional[list[int]] = None,
+    skip_existing_min_records: int = 5,
 ) -> dict[str, Any]:
     """
-    Resumable date-by-date backfill for MOF or AT from start_date to end_date.
-    Skips dates already marked SUCCESS or EMPTY_HOLIDAY in BackfillCheckpoint.
+    Resumable priority-ordered backfill for MOF or AT from start_date to end_date.
+    Skips dates already marked SUCCESS/EMPTY_HOLIDAY in BackfillCheckpoint or already populated in AuctionRecord.
     Stops immediately on ApiRateLimitError (HTTP 429 / code 22) for next-day resume.
     """
     src = source.upper().strip()
@@ -50,8 +108,14 @@ def backfill_source_range(
     n_rows = num_of_rows or (100 if src == "MOF" else 1000)
     m_pages = max_pages or (80 if src == "MOF" else 10)
 
+    target_dates = build_priority_date_list(
+        start_date=start_date,
+        end_date=end_date,
+        priority_only=priority_only,
+    )
+
     existing_qs = BackfillCheckpoint.objects.filter(
-        source=src, target_date__gte=start_date, target_date__lte=end_date
+        source=src, target_date__in=target_dates
     )
     skip_statuses = {
         BackfillCheckpoint.STATUS_SUCCESS,
@@ -75,12 +139,20 @@ def backfill_source_range(
     stopped_reason: Optional[str] = None
     resume_from: Optional[str] = None
 
-    cur = start_date
-    while cur <= end_date:
+    for cur in target_dates:
         if cur in done_dates:
             skipped_days += 1
-            cur += timedelta(days=1)
             continue
+
+        if src == "MOF" and skip_existing_min_records > 0:
+            existing_mof = AuctionRecord.objects.filter(
+                auction_date=cur,
+                market__market_type=MarketType.SEAFOOD,
+                is_outlier=False,
+            ).count()
+            if existing_mof >= max(skip_existing_min_records, 50):
+                skipped_days += 1
+                continue
 
         day_stats = None
         last_exc: Optional[Exception] = None
@@ -103,6 +175,8 @@ def backfill_source_range(
                         num_of_rows=n_rows,
                         run_post_filter=False,
                         db_prices=db_prices,
+                        market_ids=market_ids,
+                        skip_existing_min_records=skip_existing_min_records,
                     )
                 last_exc = None
                 break
@@ -164,8 +238,6 @@ def backfill_source_range(
             total_raw += raw_cnt
             total_upserted += ups_cnt
             total_excluded += exc_cnt
-
-        cur += timedelta(days=1)
 
     post_filter = flag_db_outliers() if run_post_filter else None
     return {

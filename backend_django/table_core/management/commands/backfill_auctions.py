@@ -54,12 +54,35 @@ class Command(BaseCommand):
             action="store_true",
             help="백필 전체 종료 후 전체 기간 기준 이상치 후처리(flag_db_outliers) 1회 실행",
         )
+        parser.add_argument(
+            "--priority-only",
+            action="store_true",
+            help="1순위 구간(최근 35일 + 전년 동월)만 우선 백필",
+        )
+        parser.add_argument(
+            "--market-ids",
+            type=str,
+            default="",
+            help="대상 시장 ID 목록 (쉼표 구분, 예: 2,5)",
+        )
+        parser.add_argument(
+            "--skip-min-records",
+            type=int,
+            default=5,
+            help="이미 DB에 해당 건수 이상 적재된 시장·날짜는 API 재호출 스킵 (0이면 비활성)",
+        )
 
     def handle(self, *args, **options):
         start_dt = datetime.strptime(options["start_date"], "%Y-%m-%d").date()
         end_dt = datetime.strptime(options["end_date"], "%Y-%m-%d").date()
         n_rows = options["num_of_rows"] or None
         m_pages = options["max_pages"] or None
+        raw_mkt_ids = (options.get("market_ids") or "").strip()
+        market_ids = [
+            int(x.strip()) for x in raw_mkt_ids.split(",") if x.strip().isdigit()
+        ] or None
+        priority_only = bool(options.get("priority_only"))
+        skip_min_records = max(0, int(options.get("skip_min_records") or 0))
 
         if options["source"] == "MOF_CSV":
             self.stdout.write(f"📁 [MOF_CSV] 월간 파일데이터 백필 시작: {start_dt} ~ {end_dt}")
@@ -86,6 +109,9 @@ class Command(BaseCommand):
                 max_pages=m_pages,
                 retry_errors=options["retry_errors"],
                 run_post_filter=False,
+                priority_only=priority_only,
+                market_ids=market_ids,
+                skip_existing_min_records=skip_min_records,
             )
             self.stdout.write(
                 f"  -> 완료 {stats['success_days']}일 / 휴장(빈응답) {stats['empty_holiday_days']}일 / "

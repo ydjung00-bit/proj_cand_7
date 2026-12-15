@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 import requests
 from django.db import transaction
+from django.db.models import Count
 
 from table_core.models import AuctionRecord, CategoryType, Market, MarketType
 
@@ -762,6 +763,45 @@ def fetch_at_trades_for_market_date(
     return collected
 
 
+CORE_HUB_KEYWORDS = ("노량진", "가락", "강서", "부산", "구리", "대전", "대구")
+DEFAULT_SKIP_EXISTING_MARKET_RECORDS = 5
+
+
+def get_prioritized_at_markets(
+    target_dates: Optional[list[date]] = None,
+    market_ids: Optional[list[int]] = None,
+) -> list[Market]:
+    """Order aT-linked markets so empty core hub markets are fetched first."""
+    qs = Market.objects.filter(
+        market_type__in=[MarketType.AGRI, MarketType.ALL],
+        external_code__gt="",
+    )
+    if market_ids:
+        qs = qs.filter(id__in=market_ids)
+    markets = list(qs.order_by("id"))
+    if not markets:
+        return []
+
+    rec_qs = AuctionRecord.objects.filter(
+        market_id__in=[m.id for m in markets],
+        is_outlier=False,
+    )
+    if target_dates:
+        rec_qs = rec_qs.filter(auction_date__in=target_dates)
+    counts = {
+        row["market_id"]: row["cnt"]
+        for row in rec_qs.values("market_id").annotate(cnt=Count("id"))
+    }
+
+    def _sort_key(m: Market) -> tuple[int, int, int, int]:
+        cnt = counts.get(m.id, 0)
+        is_empty = 0 if cnt == 0 else 1
+        is_core = 0 if any(kw in (m.short_name or m.name) for kw in CORE_HUB_KEYWORDS) else 1
+        return (is_empty, is_core, cnt, m.id)
+
+    return sorted(markets, key=_sort_key)
+
+
 def sync_at_auctions(
     days: int = 2,
     base_date: Optional[date] = None,
@@ -770,14 +810,15 @@ def sync_at_auctions(
     num_of_rows: int = 100,
     run_post_filter: bool = True,
     db_prices: Optional[dict[str, list[float]]] = None,
+    market_ids: Optional[list[int]] = None,
+    skip_existing_min_records: int = 0,
 ) -> dict[str, int]:
     """Sync aT katSale/trades into AuctionRecord for linked AGRI/ALL markets."""
     anchor = base_date or (date.today() - timedelta(days=1))
-    markets = list(
-        Market.objects.filter(
-            market_type__in=[MarketType.AGRI, MarketType.ALL],
-            external_code__gt="",
-        ).order_by("id")
+    target_dates = [anchor - timedelta(days=offset) for offset in range(days)]
+    markets = get_prioritized_at_markets(
+        target_dates=target_dates,
+        market_ids=market_ids,
     )
     if max_markets is not None:
         markets = markets[:max_markets]
@@ -785,14 +826,33 @@ def sync_at_auctions(
     raw_rows = 0
     outliers_excluded = 0
     upserted = 0
+    skipped_pairs = 0
     if db_prices is None:
         db_prices = _load_db_prices_by_item()
 
-    tasks = [
-        (market, anchor - timedelta(days=offset))
-        for market in markets
-        for offset in range(days)
-    ]
+    existing_pair_counts: dict[tuple[int, date], int] = {}
+    if skip_existing_min_records > 0 and markets:
+        for row in (
+            AuctionRecord.objects.filter(
+                market_id__in=[m.id for m in markets],
+                auction_date__in=target_dates,
+                is_outlier=False,
+            )
+            .values("market_id", "auction_date")
+            .annotate(cnt=Count("id"))
+        ):
+            existing_pair_counts[(row["market_id"], row["auction_date"])] = row["cnt"]
+
+    tasks = []
+    for market in markets:
+        for dt in target_dates:
+            if (
+                skip_existing_min_records > 0
+                and existing_pair_counts.get((market.id, dt), 0) >= skip_existing_min_records
+            ):
+                skipped_pairs += 1
+                continue
+            tasks.append((market, dt))
 
     def _fetch_pair(pair: tuple[Market, date]) -> tuple[Market, date, list[dict[str, Any]]]:
         mkt, dt = pair
@@ -860,6 +920,7 @@ def sync_at_auctions(
     return {
         "markets": len(markets),
         "days": days,
+        "skipped_pairs": skipped_pairs,
         "raw_rows": raw_rows,
         "outliers_excluded": outliers_excluded,
         "upserted": upserted,
