@@ -391,7 +391,8 @@ def seasonal_dashboard(request):
             status=status.HTTP_404_NOT_FOUND,
         )
 
-    resolved_date = d0_preds[0].target_date
+    ranked_d0 = [p for p in d0_preds if p.seasonal_status != STATUS_NEW_SMALL]
+    resolved_date = max(p.target_date for p in (ranked_d0 or d0_preds))
     hist_start = resolved_date - timedelta(days=30)
 
     history_rows = list(
