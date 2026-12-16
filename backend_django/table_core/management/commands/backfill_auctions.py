@@ -130,7 +130,7 @@ class Command(BaseCommand):
             post = flag_db_outliers()
             self.stdout.write(
                 self.style.SUCCESS(
-                    f"🧹 전체 기간 후처리 완료: 점검 {post['checked_records']:,}건 · "
+                    f"🧹 전체 기간 후처리 완료: 점검 {post.get('checked', 0):,}건 · "
                     f"신규 격리 {post['newly_isolated']:,}건 · 누적 격리 {post['total_isolated']:,}건"
                 )
             )
