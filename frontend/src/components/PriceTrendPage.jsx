@@ -104,7 +104,7 @@ export default function PriceTrendPage({
   onSelectItem,
   onBack,
 }) {
-  const [days, setDays] = useState(30);
+  const [days, setDays] = useState(90);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
