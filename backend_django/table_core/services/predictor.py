@@ -1,11 +1,12 @@
+from __future__ import annotations
+
 from datetime import date, timedelta
 import math
 import os
+from statistics import median
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-import numpy as np
-import pandas as pd
 from django.db import transaction
 from django.db.models import F, FloatField, Max, Sum
 
@@ -17,15 +18,9 @@ from table_core.models import (
     SeasonalPrediction,
 )
 
-try:
-    from sklearn.neural_network import MLPRegressor
-    from sklearn.preprocessing import StandardScaler
-
-    HAS_SKLEARN = True
-except ImportError:  # pragma: no cover
-    MLPRegressor = None
-    StandardScaler = None
-    HAS_SKLEARN = False
+if TYPE_CHECKING:  # pragma: no cover
+    import numpy as np
+    import pandas as pd
 
 STATUS_PEAK = "🔥제철 절정(출하폭발)"
 STATUS_ENTERING = "🌱제철 진입"
@@ -341,12 +336,16 @@ class _NumpyLinearTimeSeriesFallback:
         self.weights = None
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> None:
+        import numpy as np
+
         Xb = np.hstack([np.ones((X.shape[0], 1)), X])
         reg = np.eye(Xb.shape[1]) * self.alpha
         reg[0, 0] = 0.0
         self.weights = np.linalg.solve(Xb.T @ Xb + reg, Xb.T @ y)
 
     def predict(self, X: np.ndarray) -> np.ndarray:
+        import numpy as np
+
         Xb = np.hstack([np.ones((X.shape[0], 1)), X])
         return Xb @ self.weights
 
@@ -362,6 +361,17 @@ def _train_neural_forecasters(
     time-series lags across all wholesale market/item series to forecast next-step
     volume multiplier and price multiplier cleanly in <1s.
     """
+    import numpy as np
+
+    try:
+        from sklearn.neural_network import MLPRegressor
+        from sklearn.preprocessing import StandardScaler
+
+        has_sklearn = True
+    except ImportError:  # pragma: no cover
+        MLPRegressor = None
+        StandardScaler = None
+        has_sklearn = False
     include_sea_temp = USE_SEA_TEMP_FEATURES if use_sea_temp is None else use_sea_temp
     m_map = market_station_map or {}
     s_temps = station_temps or {}
@@ -410,7 +420,7 @@ def _train_neural_forecasters(
     yv_arr = np.asarray(y_vol, dtype=float)
     yp_arr = np.asarray(y_price, dtype=float)
 
-    if HAS_SKLEARN:
+    if has_sklearn:
         scaler = StandardScaler()
         Xs = scaler.fit_transform(X_arr)
         vol_model = MLPRegressor(
@@ -465,6 +475,8 @@ def run_forecast_pipeline(
     오늘(D+0) 제철 탐지 결과 및 향후 7일(D+1..D+7) 출하량·경락가 예측치를 산출한다.
     """
     started = time.perf_counter()
+    import pandas as pd
+
     resolved_date = resolve_latest_auction_date(target_date)
     window_start = resolved_date - timedelta(days=90)
 
@@ -659,26 +671,30 @@ def run_forecast_pipeline(
             v2 = (vols_buf[-2] if len(vols_buf) >= 2 else vols_buf[-1]) / avg_30_vol
             v3 = (vols_buf[-3] if len(vols_buf) >= 3 else vols_buf[-1]) / avg_30_vol
             v7 = (vols_buf[-7] if len(vols_buf) >= 7 else vols_buf[0]) / avg_30_vol
-            roll7 = float(np.mean(vols_buf[-7:])) / avg_30_vol
-            mom3 = v1 - float(np.mean(vols_buf[-4:-1] if len(vols_buf) >= 4 else vols_buf[-3:])) / avg_30_vol
+            last7 = vols_buf[-7:]
+            roll7 = (sum(last7) / len(last7)) / avg_30_vol
+            prev3 = vols_buf[-4:-1] if len(vols_buf) >= 4 else vols_buf[-3:]
+            mom3 = v1 - (sum(prev3) / len(prev3)) / avg_30_vol
             p1 = prices_buf[-1] / avg_30_price
 
-            row_feats = [v1, v2, v3, v7, roll7, mom3, p1, sin_wd, cos_wd, cat_num]
-            if include_sea_temp:
-                st_feats = (
-                    compute_sea_temp_features_for_date(temp_dict, f_date)
-                    if f_date in temp_dict
-                    else d0_sea_feats
-                )
-                row_feats.extend(sea_temp_feature_vector(st_feats))
-
-            feat = np.array([row_feats], dtype=float)
             if vol_model is not None:
+                import numpy as np
+
+                row_feats = [v1, v2, v3, v7, roll7, mom3, p1, sin_wd, cos_wd, cat_num]
+                if include_sea_temp:
+                    st_feats = (
+                        compute_sea_temp_features_for_date(temp_dict, f_date)
+                        if f_date in temp_dict
+                        else d0_sea_feats
+                    )
+                    row_feats.extend(sea_temp_feature_vector(st_feats))
+
+                feat = np.array([row_feats], dtype=float)
                 feat_in = scaler.transform(feat) if scaler is not None else feat
                 nn_v_mult = float(vol_model.predict(feat_in)[0])
                 nn_p_mult = float(price_model.predict(feat_in)[0])
             else:
-                med7 = float(np.median(vols_buf[-7:])) / avg_30_vol
+                med7 = float(median(last7)) / avg_30_vol
                 nn_v_mult = 0.5 * v1 + 0.5 * med7
                 nn_p_mult = p1
 
