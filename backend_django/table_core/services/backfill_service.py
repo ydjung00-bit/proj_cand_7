@@ -12,6 +12,7 @@ import requests
 from table_core.models import AuctionRecord, BackfillCheckpoint, CategoryType, Market, MarketType
 from table_core.services.public_data_sync import (
     ApiRateLimitError,
+    CANNERY_PRIORITY_ITEMS,
     _bulk_upsert_auction_rows,
     _load_db_prices_by_item,
     _match_seeded_market,
@@ -95,6 +96,9 @@ def backfill_source_range(
     priority_only: bool = False,
     market_ids: Optional[list[int]] = None,
     skip_existing_min_records: int = 5,
+    cannery_priority: bool = False,
+    cannery_only: bool = False,
+    priority_items: Optional[tuple[str, ...]] = None,
 ) -> dict[str, Any]:
     """
     Resumable priority-ordered backfill for MOF or AT from start_date to end_date.
@@ -139,20 +143,35 @@ def backfill_source_range(
     stopped_reason: Optional[str] = None
     resume_from: Optional[str] = None
 
+    effective_items = priority_items or (
+        CANNERY_PRIORITY_ITEMS if (cannery_priority or cannery_only) else None
+    )
+
     for cur in target_dates:
-        if cur in done_dates:
+        if cur in done_dates and not cannery_only:
             skipped_days += 1
             continue
 
         if src == "MOF" and skip_existing_min_records > 0:
-            existing_mof = AuctionRecord.objects.filter(
-                auction_date=cur,
-                market__market_type=MarketType.SEAFOOD,
-                is_outlier=False,
-            ).count()
-            if existing_mof >= max(skip_existing_min_records, 50):
-                skipped_days += 1
-                continue
+            if cannery_only and effective_items:
+                existing_mof = AuctionRecord.objects.filter(
+                    auction_date=cur,
+                    market__market_type=MarketType.SEAFOOD,
+                    item_name__in=list(effective_items),
+                    is_outlier=False,
+                ).count()
+                if existing_mof >= len(effective_items):
+                    skipped_days += 1
+                    continue
+            else:
+                existing_mof = AuctionRecord.objects.filter(
+                    auction_date=cur,
+                    market__market_type=MarketType.SEAFOOD,
+                    is_outlier=False,
+                ).count()
+                if existing_mof >= max(skip_existing_min_records, 50):
+                    skipped_days += 1
+                    continue
 
         day_stats = None
         last_exc: Optional[Exception] = None
@@ -166,6 +185,8 @@ def backfill_source_range(
                         num_of_rows=n_rows,
                         run_post_filter=False,
                         db_prices=db_prices,
+                        priority_items=effective_items,
+                        priority_items_only=cannery_only,
                     )
                 else:
                     day_stats = sync_at_auctions(
@@ -177,6 +198,9 @@ def backfill_source_range(
                         db_prices=db_prices,
                         market_ids=market_ids,
                         skip_existing_min_records=skip_existing_min_records,
+                        priority_items=effective_items,
+                        priority_items_only=cannery_only,
+                        cannery_priority=cannery_priority or cannery_only,
                     )
                 last_exc = None
                 break

@@ -598,6 +598,8 @@ def sync_mof_auctions(
     num_of_rows: int = 100,
     run_post_filter: bool = True,
     db_prices: Optional[dict[str, list[float]]] = None,
+    priority_items: Optional[tuple[str, ...]] = None,
+    priority_items_only: bool = False,
 ) -> dict[str, Any]:
     """Sync MOF Suhyup consignment sales into AuctionRecord for matched markets."""
     anchor = base_date or date.today()
@@ -637,6 +639,10 @@ def sync_mof_auctions(
             item_name = _normalize_seafood_name(str(item.get("mprcStdCodeNm") or ""))
             if not item_name:
                 continue
+            if priority_items_only and not is_cannery_priority_item(
+                item_name, priority_items=priority_items
+            ):
+                continue
 
             wt_kg = _parse_positive_float(item.get("csmtWt"))
             amount = _parse_positive_float(item.get("csmtAmount"))
@@ -659,7 +665,14 @@ def sync_mof_auctions(
             continue
 
         rows_map: dict[tuple[int, str, str, date, str], tuple[float, float]] = {}
-        for (market_id, item_name, auc_dt, origin), (total_wt, total_amt) in grouped.items():
+        sorted_grouped = sorted(
+            grouped.items(),
+            key=lambda kv: (
+                cannery_item_sort_rank(kv[0][1], priority_items=priority_items),
+                -kv[1][0],
+            ),
+        )
+        for (market_id, item_name, auc_dt, origin), (total_wt, total_amt) in sorted_grouped:
             avg_price = round(total_amt / total_wt, 2)
             rows_map[(market_id, CategoryType.SEAFOOD, item_name, auc_dt, origin)] = (
                 round(total_wt, 2),
@@ -764,14 +777,63 @@ def fetch_at_trades_for_market_date(
 
 
 CORE_HUB_KEYWORDS = ("노량진", "가락", "강서", "부산", "구리", "대전", "대구")
+CANNERY_PRIORITY_ITEMS: tuple[str, ...] = (
+    "굴",
+    "고등어",
+    "꽁치",
+    "참치",
+    "다랑어",
+    "방어",
+    "정어리",
+    "오징어",
+    "골뱅이",
+    "소라",
+    "홍합",
+    "바지락",
+)
+CANNERY_HUB_KEYWORDS = (
+    "통영",
+    "거제",
+    "굴수하식",
+    "부산",
+    "자갈치",
+    "포항",
+    "구룡포",
+    "삼천포",
+    "여수",
+    "완도",
+    "울산",
+    "속초",
+)
 DEFAULT_SKIP_EXISTING_MARKET_RECORDS = 5
+
+
+def cannery_item_sort_rank(
+    item_name: str, priority_items: Optional[tuple[str, ...]] = None
+) -> int:
+    """Return priority rank (0 = highest) for cannery seafood items, or 999 otherwise."""
+    targets = priority_items or CANNERY_PRIORITY_ITEMS
+    clean = (item_name or "").strip()
+    if not clean:
+        return 999
+    for idx, kw in enumerate(targets):
+        if clean == kw or kw in clean:
+            return idx
+    return 999
+
+
+def is_cannery_priority_item(
+    item_name: str, priority_items: Optional[tuple[str, ...]] = None
+) -> bool:
+    return cannery_item_sort_rank(item_name, priority_items=priority_items) < 999
 
 
 def get_prioritized_at_markets(
     target_dates: Optional[list[date]] = None,
     market_ids: Optional[list[int]] = None,
+    cannery_priority: bool = False,
 ) -> list[Market]:
-    """Order aT-linked markets so empty core hub markets are fetched first."""
+    """Order aT-linked markets so empty core hub (or cannery hub) markets are fetched first."""
     qs = Market.objects.filter(
         market_type__in=[MarketType.AGRI, MarketType.ALL],
         external_code__gt="",
@@ -793,11 +855,14 @@ def get_prioritized_at_markets(
         for row in rec_qs.values("market_id").annotate(cnt=Count("id"))
     }
 
-    def _sort_key(m: Market) -> tuple[int, int, int, int]:
+    hub_kws = CANNERY_HUB_KEYWORDS if cannery_priority else CORE_HUB_KEYWORDS
+
+    def _sort_key(m: Market) -> tuple[int, int, int, int, int]:
         cnt = counts.get(m.id, 0)
         is_empty = 0 if cnt == 0 else 1
-        is_core = 0 if any(kw in (m.short_name or m.name) for kw in CORE_HUB_KEYWORDS) else 1
-        return (is_empty, is_core, cnt, m.id)
+        is_seafood_capable = 0 if (not cannery_priority or m.market_type == MarketType.ALL) else 1
+        is_core = 0 if any(kw in (m.short_name or m.name) for kw in hub_kws) else 1
+        return (is_seafood_capable, is_empty, is_core, cnt, m.id)
 
     return sorted(markets, key=_sort_key)
 
@@ -812,6 +877,9 @@ def sync_at_auctions(
     db_prices: Optional[dict[str, list[float]]] = None,
     market_ids: Optional[list[int]] = None,
     skip_existing_min_records: int = 0,
+    priority_items: Optional[tuple[str, ...]] = None,
+    priority_items_only: bool = False,
+    cannery_priority: bool = False,
 ) -> dict[str, int]:
     """Sync aT katSale/trades into AuctionRecord for linked AGRI/ALL markets."""
     anchor = base_date or (date.today() - timedelta(days=1))
@@ -819,6 +887,7 @@ def sync_at_auctions(
     markets = get_prioritized_at_markets(
         target_dates=target_dates,
         market_ids=market_ids,
+        cannery_priority=cannery_priority,
     )
     if max_markets is not None:
         markets = markets[:max_markets]
@@ -890,6 +959,10 @@ def sync_at_auctions(
 
             cat_type = _classify_at_category(lclsf, item_name)
             if cat_type not in market.supported_categories:
+                continue
+            if priority_items_only and not is_cannery_priority_item(
+                item_name, priority_items=priority_items
+            ):
                 continue
 
             origin = (str(item.get("plor_nm") or "").strip() or f"{market.region} 산지")[:80]

@@ -865,3 +865,69 @@ class SeasonalBaselineAndStatusTests(TestCase):
             market_ids=[m_filled.id, m_empty_hub.id],
         )
         self.assertEqual([m.id for m in ordered_mkts], [m_empty_hub.id, m_filled.id])
+
+    def test_cannery_priority_rank_and_filtered_sync(self):
+        from table_core.models import Market, MarketType
+        from table_core.services.public_data_sync import (
+            CANNERY_PRIORITY_ITEMS,
+            cannery_item_sort_rank,
+            is_cannery_priority_item,
+            sync_mof_auctions,
+        )
+
+        self.assertEqual(cannery_item_sort_rank("굴"), 0)
+        self.assertEqual(cannery_item_sort_rank("고등어"), 1)
+        self.assertEqual(cannery_item_sort_rank("꽁치"), 2)
+        self.assertEqual(cannery_item_sort_rank("광어"), 999)
+        self.assertTrue(is_cannery_priority_item("참굴"))
+        self.assertFalse(is_cannery_priority_item("광어"))
+
+        mkt = Market.objects.create(
+            name="통영수협테스트",
+            short_name="통영테스트",
+            market_type=MarketType.SEAFOOD,
+            external_code="362001",
+            region="경남",
+            address="경남 통영시",
+            lat=34.85,
+            lon=128.43,
+        )
+        fake_rows = [
+            {
+                "csmtmktCode": "362001",
+                "mxtrNm": "통영수협",
+                "csmtmktNm": "위판장",
+                "mprcStdCodeNm": "굴(참굴)",
+                "csmtWt": "5000",
+                "csmtAmount": "40000000",
+                "csmtDe": "20261215",
+            },
+            {
+                "csmtmktCode": "362001",
+                "mxtrNm": "통영수협",
+                "csmtmktNm": "위판장",
+                "mprcStdCodeNm": "광어",
+                "csmtWt": "3000",
+                "csmtAmount": "30000000",
+                "csmtDe": "20261215",
+            },
+        ]
+        with patch(
+            "table_core.services.public_data_sync.fetch_mof_sales_for_date",
+            return_value=fake_rows,
+        ):
+            res = sync_mof_auctions(
+                days=1,
+                base_date=date(2026, 12, 15),
+                run_post_filter=False,
+                priority_items=CANNERY_PRIORITY_ITEMS,
+                priority_items_only=True,
+            )
+
+        self.assertEqual(res["upserted"], 1)
+        self.assertTrue(
+            AuctionRecord.objects.filter(market=mkt, item_name="굴").exists()
+        )
+        self.assertFalse(
+            AuctionRecord.objects.filter(market=mkt, item_name="광어").exists()
+        )

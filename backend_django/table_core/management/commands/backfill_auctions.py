@@ -71,6 +71,22 @@ class Command(BaseCommand):
             default=5,
             help="이미 DB에 해당 건수 이상 적재된 시장·날짜는 API 재호출 스킵 (0이면 비활성)",
         )
+        parser.add_argument(
+            "--cannery-priority",
+            action="store_true",
+            help="통조림 주요 해산물(굴·고등어·꽁치 등) 및 주산지 위판장 우선 백필",
+        )
+        parser.add_argument(
+            "--cannery-only",
+            action="store_true",
+            help="통조림 주요 해산물(굴·고등어·꽁치 등)만 필터링해 백필",
+        )
+        parser.add_argument(
+            "--items",
+            type=str,
+            default="",
+            help="우선/대상 품목 목록 (쉼표 구분, 예: 굴,고등어,꽁치)",
+        )
 
     def handle(self, *args, **options):
         start_dt = datetime.strptime(options["start_date"], "%Y-%m-%d").date()
@@ -83,6 +99,12 @@ class Command(BaseCommand):
         ] or None
         priority_only = bool(options.get("priority_only"))
         skip_min_records = max(0, int(options.get("skip_min_records") or 0))
+        cannery_priority = bool(options.get("cannery_priority"))
+        cannery_only = bool(options.get("cannery_only"))
+        raw_items = (options.get("items") or "").strip()
+        priority_items = tuple(
+            x.strip() for x in raw_items.split(",") if x.strip()
+        ) or None
 
         if options["source"] == "MOF_CSV":
             self.stdout.write(f"📁 [MOF_CSV] 월간 파일데이터 백필 시작: {start_dt} ~ {end_dt}")
@@ -112,6 +134,9 @@ class Command(BaseCommand):
                 priority_only=priority_only,
                 market_ids=market_ids,
                 skip_existing_min_records=skip_min_records,
+                cannery_priority=cannery_priority,
+                cannery_only=cannery_only,
+                priority_items=priority_items,
             )
             self.stdout.write(
                 f"  -> 완료 {stats['success_days']}일 / 휴장(빈응답) {stats['empty_holiday_days']}일 / "
