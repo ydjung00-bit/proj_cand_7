@@ -4,8 +4,9 @@ import os
 import threading
 from typing import Optional
 
+from django.core.cache import cache
 from django.core.management import call_command
-from django.db.models import Count, Max
+from django.db.models import Count, F, FloatField, Max, Sum
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view
@@ -106,9 +107,18 @@ def _parse_int(val: Optional[str], default: Optional[int] = None) -> Optional[in
 
 def _build_market_payload(
     m: Market,
-    top_pred: Optional[SeasonalPrediction] = None,
+    top_pred: Optional[SeasonalPrediction | dict] = None,
     total_vol: Optional[float] = None,
 ) -> dict:
+    if isinstance(top_pred, dict):
+        top_item = top_pred.get("item_name")
+        top_surge = top_pred.get("surge_ratio")
+    elif top_pred is not None:
+        top_item = top_pred.item_name
+        top_surge = top_pred.surge_ratio
+    else:
+        top_item = None
+        top_surge = None
     return {
         "id": m.id,
         "market_id": m.id,
@@ -121,9 +131,9 @@ def _build_market_payload(
         "lat": m.lat,
         "lon": m.lon,
         "supported_categories": m.supported_categories,
-        "top_peak_item": top_pred.item_name if top_pred else None,
-        "top_peak_species": top_pred.item_name if top_pred else None,
-        "top_surge_ratio": top_pred.surge_ratio if top_pred else None,
+        "top_peak_item": top_item,
+        "top_peak_species": top_item,
+        "top_surge_ratio": top_surge,
         "total_today_volume_kg": total_vol,
     }
 
@@ -309,6 +319,11 @@ def list_markets(request):
         else None
     )
 
+    cache_key = f"markets_list:{clean_cat or 'ALL'}"
+    cached_payload = cache.get(cache_key)
+    if cached_payload is not None:
+        return Response(cached_payload)
+
     qs = Market.objects.all().order_by("id")
     if clean_cat == CategoryType.SEAFOOD:
         qs = qs.filter(market_type__in=[MarketType.SEAFOOD, MarketType.ALL])
@@ -317,26 +332,37 @@ def list_markets(request):
 
     markets = list(qs)
 
-    pred_qs = SeasonalPrediction.objects.filter(day_offset=0).order_by("-surge_ratio")
+    pred_qs = (
+        SeasonalPrediction.objects.filter(day_offset=0)
+        .values(
+            "market_id",
+            "item_name",
+            "seasonal_status",
+            "surge_ratio",
+            "predicted_volume_kg",
+        )
+        .order_by("-surge_ratio")
+    )
     if clean_cat:
         pred_qs = pred_qs.filter(category_type=clean_cat)
 
-    preds_by_market: dict[int, list[SeasonalPrediction]] = {}
+    preds_by_market: dict[int, list[dict]] = {}
     for pred in pred_qs:
-        preds_by_market.setdefault(pred.market_id, []).append(pred)
+        preds_by_market.setdefault(pred["market_id"], []).append(pred)
 
     payload = []
     for m in markets:
         m_preds = preds_by_market.get(m.id, [])
         top_pred = next(
-            (p for p in m_preds if p.seasonal_status != STATUS_NEW_SMALL),
+            (p for p in m_preds if p["seasonal_status"] != STATUS_NEW_SMALL),
             m_preds[0] if m_preds else None,
         )
         total_vol = (
-            round(sum(p.predicted_volume_kg for p in m_preds), 1) if m_preds else None
+            round(sum(p["predicted_volume_kg"] for p in m_preds), 1) if m_preds else None
         )
         payload.append(_build_market_payload(m, top_pred=top_pred, total_vol=total_vol))
 
+    cache.set(cache_key, payload, timeout=300)
     return Response(payload)
 
 
@@ -367,6 +393,11 @@ def seasonal_dashboard(request):
             else CategoryType.SEAFOOD
         )
 
+    dash_cache_key = f"seasonal_dashboard:{market.id}:{active_cat}"
+    cached_dash = cache.get(dash_cache_key)
+    if cached_dash is not None:
+        return Response(cached_dash)
+
     d0_preds = list(
         SeasonalPrediction.objects.filter(
             market_id=market.id,
@@ -377,7 +408,12 @@ def seasonal_dashboard(request):
 
     if not d0_preds:
         run_forecast_pipeline(market_ids=[market.id])
-        d0_preds = list(
+        dash_cache_key = f"seasonal_dashboard:{market.id}:{active_cat}"
+    cached_dash = cache.get(dash_cache_key)
+    if cached_dash is not None:
+        return Response(cached_dash)
+
+    d0_preds = list(
             SeasonalPrediction.objects.filter(
                 market_id=market.id,
                 category_type=active_cat,
@@ -403,24 +439,22 @@ def seasonal_dashboard(request):
             auction_date__lte=resolved_date,
             is_outlier=False,
         )
-        .values("item_name", "auction_date", "volume_kg", "avg_price_per_kg")
+        .values("item_name", "auction_date")
+        .annotate(
+            vol_sum=Sum("volume_kg"),
+            rev_sum=Sum(F("volume_kg") * F("avg_price_per_kg"), output_field=FloatField()),
+        )
         .order_by("auction_date")
     )
 
-    daily_agg: dict[tuple[str, date], list[float]] = {}
-    for row in history_rows:
-        key = (row["item_name"], row["auction_date"])
-        acc = daily_agg.setdefault(key, [0.0, 0.0])
-        v = float(row["volume_kg"])
-        acc[0] += v
-        acc[1] += v * float(row["avg_price_per_kg"])
-
     chart_by_item: dict[str, list[dict]] = {}
-    for (it_name, auc_date), (vol_sum, price_weighted) in daily_agg.items():
-        avg_p = (price_weighted / vol_sum) if vol_sum > 0 else 0.0
-        chart_by_item.setdefault(it_name, []).append(
+    for row in history_rows:
+        vol_sum = float(row["vol_sum"] or 0.0)
+        rev_sum = float(row["rev_sum"] or 0.0)
+        avg_p = (rev_sum / vol_sum) if vol_sum > 0 else 0.0
+        chart_by_item.setdefault(row["item_name"], []).append(
             {
-                "date": auc_date.isoformat(),
+                "date": row["auction_date"].isoformat(),
                 "volume_kg": round(vol_sum, 1),
                 "avg_price_per_kg": round(avg_p, 0),
             }
@@ -523,26 +557,26 @@ def seasonal_dashboard(request):
         market, top_pred=top_ranked_pred, total_vol=total_today_vol
     )
 
-    return Response(
-        {
-            "market": market_out,
-            "category_type": active_cat,
-            "date": resolved_date.isoformat(),
-            "detected_at": top_det["detected_at"],
-            "total_today_volume_kg": total_today_vol,
-            "total_avg_30d_volume_kg": total_avg_vol,
-            "overall_surge_ratio": overall_surge,
-            "peak_count": peak_count,
-            "entering_count": entering_count,
-            "peak_species_count": peak_count,
-            "entering_species_count": entering_count,
-            "ai_briefing": briefing,
-            "llm_briefing": briefing,
-            "detections": detections_out,
-            "small_or_new_items": small_or_new_out,
-            "forecast_7d": forecast_7d,
-        }
-    )
+    dash_payload = {
+        "market": market_out,
+        "category_type": active_cat,
+        "date": resolved_date.isoformat(),
+        "detected_at": top_det["detected_at"],
+        "total_today_volume_kg": total_today_vol,
+        "total_avg_30d_volume_kg": total_avg_vol,
+        "overall_surge_ratio": overall_surge,
+        "peak_count": peak_count,
+        "entering_count": entering_count,
+        "peak_species_count": peak_count,
+        "entering_species_count": entering_count,
+        "ai_briefing": briefing,
+        "llm_briefing": briefing,
+        "detections": detections_out,
+        "small_or_new_items": small_or_new_out,
+        "forecast_7d": forecast_7d,
+    }
+    cache.set(dash_cache_key, dash_payload, timeout=300)
+    return Response(dash_payload)
 
 
 @api_view(["GET"])
@@ -931,6 +965,35 @@ def forecast_price_trends(request):
 @api_view(["POST"])
 def batch_run_detection(request):
     ensure_agrisea_ready()
+
+    # On Render free tier (512MB RAM) or Neon transfer guard, avoid running full
+    # public-data sync + in-process forecast pipeline during web requests (causes OOM).
+    if os.environ.get("RENDER") and request.query_params.get("force", "").lower() != "true":
+        d0_qs = SeasonalPrediction.objects.filter(day_offset=0)
+        latest_target = d0_qs.aggregate(max_d=Max("target_date"))["max_d"]
+        latest_model = d0_qs.values_list("model_name", flat=True).first() or "Baseline-Momentum"
+        series_cnt = d0_qs.count()
+        peak_cnt = d0_qs.filter(seasonal_status=STATUS_PEAK).count()
+        entering_cnt = d0_qs.filter(seasonal_status=STATUS_ENTERING).count()
+        cache.clear()
+        return Response(
+            {
+                "status": "cached_snapshot",
+                "target_date": latest_target.isoformat() if latest_target else None,
+                "series_processed": series_cnt,
+                "predictions_saved": 0,
+                "peak_d0_count": peak_cnt,
+                "model_name": latest_model,
+                "public_sync": {"skipped": True, "reason": "render_memory_and_egress_guard"},
+                "run_at": timezone.localtime().isoformat(timespec="seconds"),
+                "markets_processed": Market.objects.count(),
+                "items_evaluated": series_cnt,
+                "peak_detected": peak_cnt,
+                "entering_detected": entering_cnt,
+                "message": "운영 서버(512MB) 메모리·DB 전송량 보호를 위해 수동 배치 재계산 대신 최신 적재 데이터를 반환합니다.",
+            }
+        )
+
     raw_date = request.query_params.get("target_date")
     parsed_date = None
     if raw_date:

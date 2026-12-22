@@ -931,3 +931,95 @@ class SeasonalBaselineAndStatusTests(TestCase):
         self.assertFalse(
             AuctionRecord.objects.filter(market=mkt, item_name="광어").exists()
         )
+
+
+class RenderMemoryAndEgressGuardTests(TestCase):
+    def test_batch_run_detection_skips_heavy_sync_on_render(self):
+        mkt = Market.objects.create(
+            id=1,
+            name="부산 자갈치공동어시장",
+            short_name="자갈치(부산)",
+            market_type=MarketType.SEAFOOD,
+            region="부산",
+            address="부산 중구",
+            lat=35.0968,
+            lon=129.0306,
+        )
+        SeasonalPrediction.objects.create(
+            market=mkt,
+            category_type=CategoryType.SEAFOOD,
+            item_name="고등어",
+            target_date=date(2026, 12, 21),
+            day_offset=0,
+            predicted_volume_kg=1000.0,
+            predicted_price_per_kg=5000.0,
+            avg_30d_volume_kg=800.0,
+            avg_30d_price_per_kg=5200.0,
+            surge_ratio=125.0,
+            seasonal_status="제철 진입",
+            price_trend="하락세",
+            model_name="Baseline-Momentum",
+        )
+        with (
+            patch.dict("os.environ", {"RENDER": "true"}),
+            patch("table_core.views.sync_recent_public_data_safe") as mock_sync,
+            patch("table_core.views.run_forecast_pipeline") as mock_pipe,
+        ):
+            resp = self.client.post("/api/batch/run-detection")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["status"], "cached_snapshot")
+        self.assertEqual(data["target_date"], "2026-12-21")
+        self.assertEqual(data["series_processed"], 1)
+        mock_sync.assert_not_called()
+        mock_pipe.assert_not_called()
+
+    def test_list_markets_and_seasonal_dashboard_use_sql_agg_and_cache(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        try:
+            mkt = Market.objects.create(
+                id=1,
+                name="부산 자갈치공동어시장",
+                short_name="자갈치(부산)",
+                market_type=MarketType.SEAFOOD,
+                region="부산",
+                address="부산 중구",
+                lat=35.0968,
+                lon=129.0306,
+            )
+            AuctionRecord.objects.create(
+                market=mkt,
+                category_type=CategoryType.SEAFOOD,
+                item_name="고등어",
+                auction_date=date(2026, 12, 21),
+                volume_kg=500.0,
+                avg_price_per_kg=4000.0,
+                is_outlier=False,
+            )
+            SeasonalPrediction.objects.create(
+                market=mkt,
+                category_type=CategoryType.SEAFOOD,
+                item_name="고등어",
+                target_date=date(2026, 12, 21),
+                day_offset=0,
+                predicted_volume_kg=500.0,
+                predicted_price_per_kg=4000.0,
+                avg_30d_volume_kg=400.0,
+                avg_30d_price_per_kg=4200.0,
+                surge_ratio=125.0,
+                seasonal_status="제철 진입",
+                price_trend="하락세",
+                model_name="Baseline-Momentum",
+            )
+            r_mkt = self.client.get("/api/markets?category=SEAFOOD")
+            self.assertEqual(r_mkt.status_code, 200)
+            self.assertEqual(r_mkt.json()[0]["top_peak_item"], "고등어")
+
+            r_dash = self.client.get("/api/seasonal/dashboard?market_id=1&category=SEAFOOD")
+            self.assertEqual(r_dash.status_code, 200)
+            self.assertEqual(r_dash.json()["date"], "2026-12-21")
+            self.assertEqual(r_dash.json()["detections"][0]["item_name"], "고등어")
+        finally:
+            cache.clear()

@@ -12,7 +12,7 @@ import time
 from typing import Any, Optional
 
 import requests
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Count
 
 from table_core.models import AuctionRecord, CategoryType, Market, MarketType
@@ -378,6 +378,31 @@ def _row_item_key(row: dict[str, Any]) -> str:
 def _load_db_prices_by_item() -> dict[str, list[float]]:
     """Load existing non-outlier AuctionRecord prices grouped by normalized item_name."""
     prices: dict[str, list[float]] = defaultdict(list)
+    if connection.vendor == "postgresql":
+        rare_items: list[str] = []
+        with connection.cursor() as cur:
+            cur.execute(
+                """
+                SELECT item_name,
+                       COUNT(*),
+                       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY avg_price_per_kg)
+                FROM table_core_auctionrecord
+                WHERE is_outlier = FALSE AND avg_price_per_kg > 0 AND item_name <> ''
+                GROUP BY item_name
+                """
+            )
+            for item_name, cnt, med_val in cur.fetchall():
+                if cnt >= MIN_OUTLIER_SAMPLE_COUNT and med_val is not None:
+                    prices[item_name] = [float(med_val)] * MIN_OUTLIER_SAMPLE_COUNT
+                else:
+                    rare_items.append(item_name)
+        if rare_items:
+            for item_name, price in AuctionRecord.objects.filter(
+                is_outlier=False, avg_price_per_kg__gt=0, item_name__in=rare_items
+            ).values_list("item_name", "avg_price_per_kg"):
+                prices[item_name].append(float(price))
+        return prices
+
     for item_name, price in AuctionRecord.objects.filter(
         is_outlier=False, avg_price_per_kg__gt=0
     ).values_list("item_name", "avg_price_per_kg"):
@@ -464,48 +489,86 @@ def flag_db_outliers(
     isolated_examples: list[tuple[str, str, str, float, float]] = []
 
     for _ in range(3):
-        records = list(
-            AuctionRecord.objects.values(
-                "id",
-                "item_name",
-                "avg_price_per_kg",
-                "is_outlier",
-                "auction_date",
-                "market__short_name",
-            )
-        )
-        checked_count = len(records)
-        prices_by_item: dict[str, list[float]] = defaultdict(list)
-        for rec in records:
-            p = float(rec["avg_price_per_kg"] or 0.0)
-            if p > 0 and rec["item_name"] and not rec["is_outlier"]:
-                prices_by_item[rec["item_name"]].append(p)
-
-        med = {k: median(v) for k, v in prices_by_item.items() if len(v) >= min_samples}
-
         to_isolate: list[int] = []
         to_recover: list[int] = []
 
-        for rec in records:
-            p = float(rec["avg_price_per_kg"] or 0.0)
-            item_name = rec["item_name"]
-            m = med.get(item_name)
-            is_bad = p <= 0 or (m is not None and not (m * low <= p <= m * high))
-            if is_bad:
-                if not rec["is_outlier"]:
-                    to_isolate.append(rec["id"])
-                    if m is not None:
-                        isolated_examples.append(
-                            (
-                                item_name,
-                                rec["market__short_name"] or "-",
-                                str(rec["auction_date"]),
-                                p,
-                                m,
+        if connection.vendor == "postgresql":
+            checked_count = AuctionRecord.objects.count()
+            with connection.cursor() as cur:
+                cur.execute(
+                    """
+                    WITH item_stats AS (
+                        SELECT item_name,
+                               PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY avg_price_per_kg) AS med
+                        FROM table_core_auctionrecord
+                        WHERE is_outlier = FALSE AND avg_price_per_kg > 0 AND item_name <> ''
+                        GROUP BY item_name
+                        HAVING COUNT(*) >= %s
+                    )
+                    SELECT ar.id, ar.item_name, ar.avg_price_per_kg, ar.is_outlier,
+                           ar.auction_date, COALESCE(m.short_name, '-'), s.med
+                    FROM table_core_auctionrecord ar
+                    LEFT JOIN table_core_market m ON m.id = ar.market_id
+                    LEFT JOIN item_stats s ON s.item_name = ar.item_name
+                    WHERE ar.avg_price_per_kg <= 0
+                       OR ar.is_outlier = TRUE
+                       OR (s.med IS NOT NULL AND (ar.avg_price_per_kg < s.med * %s OR ar.avg_price_per_kg > s.med * %s))
+                    """,
+                    [min_samples, low, high],
+                )
+                for rec_id, item_name, avg_p, is_out, auc_dt, mkt_short, med_val in cur.fetchall():
+                    p = float(avg_p or 0.0)
+                    m = float(med_val) if med_val is not None else None
+                    is_bad = p <= 0 or (m is not None and not (m * low <= p <= m * high))
+                    if is_bad:
+                        if not is_out:
+                            to_isolate.append(rec_id)
+                            if m is not None:
+                                isolated_examples.append(
+                                    (item_name, mkt_short or "-", str(auc_dt), p, m)
+                                )
+                    elif is_out:
+                        to_recover.append(rec_id)
+        else:
+            records = list(
+                AuctionRecord.objects.values(
+                    "id",
+                    "item_name",
+                    "avg_price_per_kg",
+                    "is_outlier",
+                    "auction_date",
+                    "market__short_name",
+                )
+            )
+            checked_count = len(records)
+            prices_by_item: dict[str, list[float]] = defaultdict(list)
+            for rec in records:
+                p = float(rec["avg_price_per_kg"] or 0.0)
+                if p > 0 and rec["item_name"] and not rec["is_outlier"]:
+                    prices_by_item[rec["item_name"]].append(p)
+
+            med = {k: median(v) for k, v in prices_by_item.items() if len(v) >= min_samples}
+
+            for rec in records:
+                p = float(rec["avg_price_per_kg"] or 0.0)
+                item_name = rec["item_name"]
+                m = med.get(item_name)
+                is_bad = p <= 0 or (m is not None and not (m * low <= p <= m * high))
+                if is_bad:
+                    if not rec["is_outlier"]:
+                        to_isolate.append(rec["id"])
+                        if m is not None:
+                            isolated_examples.append(
+                                (
+                                    item_name,
+                                    rec["market__short_name"] or "-",
+                                    str(rec["auction_date"]),
+                                    p,
+                                    m,
+                                )
                             )
-                        )
-            elif rec["is_outlier"]:
-                to_recover.append(rec["id"])
+                elif rec["is_outlier"]:
+                    to_recover.append(rec["id"])
 
         if not to_isolate and not to_recover:
             break
